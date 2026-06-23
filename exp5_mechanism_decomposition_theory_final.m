@@ -1,365 +1,466 @@
-function [results, experiments, P, t_series, Adj_Fixed] = ...
-    exp5_mechanism_decomposition_aligned_final_theory()
-% =========================================================================
-% 机制贡献分解实验（与最终 theory 代码底层逻辑对齐版）
-% -------------------------------------------------------------------------
-% 对齐要点：
-% 1) 移除二阶 Jensen 修正（不再使用 H_var，也不再使用二阶近似指数项）；
-% 2) 不再显式跟踪边龄质量 EA / EN；
-% 3) 源端压力直接由感染年龄密度 IA_age / IN_age 与 eta(tau_I|X) 卷积得到；
-% 4) 记忆变量只保留 H 的均值演化；
-% 5) 感染概率统一为 P_inf = 1 - exp(-chi_X * H * dt)；
-% 6) 行为更新后，对感染年龄质量按当前策略状态重新分配，保持与最终 theory 代码一致。
-% =========================================================================
-
-clc; clear; close all;
-
-%% ------------------ 1. 基础参数设置 ------------------
-dt   = 0.01;
-Tmax = 12;
-t_series = (0:dt:Tmax)';
-
-P = struct();
-P.N = 1000;
-P.k_avg = 10;
-
-% --- Weibull 参数 ---
-P.aR = 2.0;
-P.bR = 0.5;
-P.aI = 0.8;            % 基准 alpha_I
-P.betaA = 1.2;
-P.betaN = 1.0;
-
-% --- 双重调制 ---
-P.kappaN = 1.0;
-P.kappa_ratio = 0.5;   % kappaA = kappaN * kappa_ratio = 0.5
-P.chiA = 0.5;
-P.chiN = 1.0;
-
-% --- 记忆与博弈 ---
-P.gamma_mem = 1.0;     % g(u)=exp(-u) 对应 gamma_mem = 1
-P.uNN = 0.1;
-P.uNA = 0.05;
-P.uAA = 0.01;
-P.c   = 0.02;
-P.behavior_dt = 1.0;
-
-% --- 初始条件 ---
-P.init_rho = 0.05;
-P.init_p   = 0.05;
-
-%% ------------------ 2. 定义实验场景 ------------------
-experiments = {};
-
-% 1. Full Model（基准）
-experiments{end+1} = struct('name', 'Full Model', 'params_override', struct());
-
-% 2. No Game（固定行为）
-experiments{end+1} = struct('name', 'No Game (Fixed Behavior)', ...
-    'params_override', struct('no_game', true));
-
-% 3. Markovian Spread（alpha_I = 1，保持平均等待时间一致）
-mean_tau_A = P.betaA * gamma(1 + 1 / P.aI);
-mean_tau_N = P.betaN * gamma(1 + 1 / P.aI);
-experiments{end+1} = struct('name', 'Markovian Spread ($\alpha_{I}=1$)', ...
-    'params_override', struct('aI', 1.0, 'betaA', mean_tau_A, 'betaN', mean_tau_N));
-
-% 4. Instantaneous Risk（无记忆极限）
-experiments{end+1} = struct('name', 'Instantaneous Risk ($\gamma \to \infty$)', ...
-    'params_override', struct('gamma_mem', 1e9));
-
-% 5. Self-interest Only（仅利己：A 不削弱对他人的传播）
-experiments{end+1} = struct('name', 'Self-interest Only', ...
-    'params_override', struct('kappa_ratio', 1.0, 'betaA', P.betaN));
-
-% 6. Altruism Only（仅利他：A 不降低自身易感性）
-experiments{end+1} = struct('name', 'Altruism Only', ...
-    'params_override', struct('chiA', P.chiN));
-
-%% ------------------ 3. 求解所有场景 ------------------
-results = struct();
-num_exps = numel(experiments);
-
-% 预生成固定 ER 网络，避免拓扑波动影响分解比较
-rng(1);
-Adj_Fixed = ER_network(P.N, P.k_avg);
-
-for i = 1:num_exps
-    exp_name = experiments{i}.name;
-    fprintf('Solving (%d/%d): %s ...\n', i, num_exps, exp_name);
-
-    CurrentP = P;
-    override_fields = fieldnames(experiments{i}.params_override);
-    for j = 1:numel(override_fields)
-        f = override_fields{j};
-        CurrentP.(f) = experiments{i}.params_override.(f);
-    end
-
-    [rho, x] = solve_theory_ablation_aligned(dt, Tmax, CurrentP, Adj_Fixed);
-
-    vname = matlab.lang.makeValidName(exp_name);
-    results.(vname).rho = rho;
-    results.(vname).x   = x;
-end
-
-%% ------------------ 4. 绘图 ------------------
-fprintf('Plotting results...\n');
-figure('Color','w', 'Position', [100 100 1000 900]);
-
-colors = lines(num_exps);
-linestyles = {'-', '--', ':', '-.', '-', ':'};
-linewidths = 2.5 * ones(1, num_exps);
-
-% --- 上图：rho(t) ---
-ax1 = subplot(2,1,1); hold(ax1, 'on'); grid(ax1, 'on'); box(ax1, 'on');
-all_rho = [];
-for i = 1:num_exps
-    vname = matlab.lang.makeValidName(experiments{i}.name);
-    rr = results.(vname).rho(:);
-    all_rho = [all_rho; rr]; %#ok<AGROW>
-    plot(ax1, t_series, rr, ...
-        'DisplayName', experiments{i}.name, ...
-        'Color', colors(i,:), 'LineStyle', linestyles{i}, 'LineWidth', linewidths(i));
-end
-
-title(ax1, 'Mechanism Ablation Study', 'FontSize', 16, 'Interpreter', 'latex');
-ylabel(ax1, 'Infection Density $\rho(t)$', 'FontSize', 14, 'Interpreter', 'latex');
-legend(ax1, 'Location', 'southeast', 'FontSize', 10, 'Interpreter', 'latex', 'NumColumns', 2);
-xlim(ax1, [0, Tmax]);
-ylim(ax1, [0, min(1, 1.15 * max(all_rho))]);
-set(ax1, 'FontSize', 12, 'TickLabelInterpreter', 'latex');
-
-% --- 下图：x(t) ---
-ax2 = subplot(2,1,2); hold(ax2, 'on'); grid(ax2, 'on'); box(ax2, 'on');
-all_x = [];
-for i = 1:num_exps
-    vname = matlab.lang.makeValidName(experiments{i}.name);
-    xx = results.(vname).x(:);
-    all_x = [all_x; xx]; %#ok<AGROW>
-    plot(ax2, t_series, xx, ...
-        'DisplayName', experiments{i}.name, ...
-        'Color', colors(i,:), 'LineStyle', linestyles{i}, 'LineWidth', linewidths(i));
-end
-
-ylabel(ax2, 'Protection Fraction $x(t)$', 'FontSize', 14, 'Interpreter', 'latex');
-xlabel(ax2, 'Time $t$', 'FontSize', 14, 'Interpreter', 'latex');
-xlim(ax2, [0, Tmax]);
-ylim(ax2, [0, min(1, 1.15 * max(all_x))]);
-set(ax2, 'FontSize', 12, 'TickLabelInterpreter', 'latex');
-
-saveas(gcf,['四月实验结果图/机制分解-理论-final2',],'fig');
-saveas(gcf,['四月实验结果图/机制分解-理论-final2',],'jpg');
-
-% ===== 保存所有关键变量到 workspace =====
-assignin('base','results',results);
-assignin('base','experiments',experiments);
-assignin('base','P',P);
-assignin('base','t_series',t_series);
-assignin('base','Adj_Fixed',Adj_Fixed);
-
-fprintf('\nAll variables have been exported to workspace.\n');
-end
-
-%% ========================================================================
-%  核心求解函数：与最终 theory 代码底层逻辑对齐
-%% ========================================================================
-function [rho_series, x_series] = solve_theory_ablation_aligned(dt, Tmax, P, Adj)
-
-    rng(1);  % 保证不同场景初始感染节点一致
-
-    nSteps = ceil(Tmax / dt);
-    rho_series = zeros(nSteps+1, 1);
-    x_series   = zeros(nSteps+1, 1);
-
-    kappaA = P.kappaN * P.kappa_ratio;
-    kappaN = P.kappaN;
-    game_on = ~(isfield(P, 'no_game') && P.no_game);
-
-    deg = full(sum(Adj,2));
-    deg = max(deg, 1e-20);
-
-    % --- Infection-age truncation from recovery survival ---
-    epsTail = 1e-8;
-    tauI_max = P.bR * (log(1/epsTail))^(1 / P.aR);
-    L_I = ceil(min(Tmax, tauI_max) / dt) + 1;
-
-    % Recovery conditional probability per dt interval
-    p_rec = weibull_condprob(L_I, dt, P.aR, P.bR);
-    pRec = p_rec(:)';
-    sRec = 1 - pRec;
-
-    % Strategy-dependent infection-age kernel eta(tau_I | X)
-    eta_rate_A = renewal_attempt_kernel(L_I, dt, P.aI, P.betaA);
-    eta_rate_N = renewal_attempt_kernel(L_I, dt, P.aI, P.betaN);
-    etaA = eta_rate_A(:);
-    etaN = eta_rate_N(:);
-
-    % --- Initialization ---
-    PA = zeros(P.N,1);
-    PA(randperm(P.N, max(1, round(P.init_p * P.N)))) = 1.0;
-
-    IA_age = zeros(P.N, L_I);
-    IN_age = zeros(P.N, L_I);
-    init_inf_idx = randperm(P.N, max(1, round(P.init_rho * P.N)));
-    IA_age(init_inf_idx,1) = PA(init_inf_idx);
-    IN_age(init_inf_idx,1) = 1 - PA(init_inf_idx);
-
-    % Memory state H only (no second-order correction)
-    H = zeros(P.N,1);
-    next_update_time = P.behavior_dt * rand(P.N,1);
-
-    rho_series(1) = mean(sum(IA_age,2) + sum(IN_age,2));
-    x_series(1)   = mean(PA);
-
-    if P.gamma_mem > 1e6
-        decayH = 0;
-        addH   = 1;
-    elseif P.gamma_mem > 0
-        decayH = exp(-P.gamma_mem * dt);
-        addH   = 1 - decayH;
-    else
-        decayH = 0;
-        addH   = 1;
-    end
-
-    t_now = 0;
-    for step = 1:nSteps
-        t_end = t_now + dt;
-
-        % ---------------- (1) Current infected masses ----------------
-        IA_before = sum(IA_age, 2);
-        IN_before = sum(IN_age, 2);
-        I_before  = IA_before + IN_before;
-
-        % ---------------- (2) Source-side pressure (aligned with final theory) ---
-        % Phi_j(t) = int kappa_X * eta(tau_I|X) * I_j(tau_I;t) d tau_I
-        phi_A = kappaA * (IA_age * etaA);
-        phi_N = kappaN * (IN_age * etaN);
-        Phi   = phi_A + phi_N;
-
-        % ---------------- (3) Spatial aggregation -------------------------------
-        Lambda = Adj * Phi;
-
-        % ---------------- (4) Memory evolution (mean only) ----------------------
-        if P.gamma_mem > 1e6 || P.gamma_mem <= 0
-            H = Lambda;
-        else
-            H = decayH * H + addH * Lambda;
-        end
-        H = max(H, 0);
-
-        % ---------------- (5) Infection: NO Jensen correction -------------------
-        SA = max(0, PA - IA_before);
-        SN = max(0, (1 - PA) - IN_before);
-
-        p_inf_A = 1 - exp(-P.chiA * H * dt);
-        p_inf_N = 1 - exp(-P.chiN * H * dt);
-        p_inf_A = min(max(p_inf_A, 0), 1);
-        p_inf_N = min(max(p_inf_N, 0), 1);
-
-        newA = SA .* p_inf_A;
-        newN = SN .* p_inf_N;
-
-        % ---------------- (6) Recovery + infection-age shift --------------------
-        IA_surv = IA_age .* sRec;
-        IN_surv = IN_age .* sRec;
-
-        IA_next = zeros(P.N, L_I);
-        IN_next = zeros(P.N, L_I);
-        IA_next(:,1) = newA;
-        IN_next(:,1) = newN;
-        if L_I > 1
-            IA_next(:,2:end) = IA_surv(:,1:end-1);
-            IN_next(:,2:end) = IN_surv(:,1:end-1);
-        end
-
-        IA_age = IA_next;
-        IN_age = IN_next;
-
-        IA_after = sum(IA_age, 2);
-        IN_after = sum(IN_age, 2);
-        I_after  = IA_after + IN_after;
-
-        % ---------------- (7) Game update (Eq. 3) ------------------------------
-        due = (next_update_time <= t_end + 1e-12);
-        if any(due)
-            if game_on
-                neigh_A = Adj * PA;
-                neigh_N = deg - neigh_A;
-                rho_global = mean(I_after);
-                F_risk = 1 / max(1e-5, 1 - rho_global);
-
-                pi_N = P.uNN .* neigh_N + P.uNA .* neigh_A;
-                pi_A = (P.uNA - P.c) .* neigh_N + P.uAA .* neigh_A;
-                z_N = pi_N;
-                z_A = pi_A .* F_risk;
-
-                max_z = max(z_N, z_A);
-                prob_A = exp(z_A - max_z) ./ (exp(z_N - max_z) + exp(z_A - max_z) + 1e-20);
-
-                idx_due  = find(due);
-                prob_due = prob_A(idx_due);
-                PA(idx_due) = prob_due;
-
-                % Repartition infection-age mass by CURRENT strategy state
-                I_age_total = IA_age(idx_due,:) + IN_age(idx_due,:);
-                IA_age(idx_due,:) = I_age_total .* prob_due;
-                IN_age(idx_due,:) = I_age_total .* (1 - prob_due);
-            end
-
-            next_update_time(due) = next_update_time(due) + P.behavior_dt;
-        end
-
-        % ---------------- (8) Record -------------------------------------------
-        rho_series(step+1) = mean(sum(IA_age,2) + sum(IN_age,2));
-        x_series(step+1)   = mean(PA);
-        t_now = t_end;
-    end
-end
-
-%% ========================================================================
-%  Helper functions
-%% ========================================================================
-function pcond = weibull_condprob(L, dt, alpha, beta)
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
-    dH = (tau1 ./ beta).^alpha - (tau0 ./ beta).^alpha;
-    pcond = -expm1(-dH);
-    pcond = min(max(pcond,0),1)';
-end
-
-function eta_rate = renewal_attempt_kernel(L, dt, alpha, beta)
-% ------------------------------------------------------------
-% Discrete renewal version of Eq. (10)
-%   eta(t) = psi(t) + integral_0^t eta(s) psi(t-s) ds
-%
-% q_mass(n) = P(T in ((n-1)dt, n dt]) for Weibull waiting-time T
-% eta_mass(n) = expected number of attempt events in nth time bin
-% eta_rate = eta_mass / dt
-% ------------------------------------------------------------
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
-
-    surv0 = exp(-(tau0 ./ beta).^alpha);
-    surv1 = exp(-(tau1 ./ beta).^alpha);
-    q_mass = surv0 - surv1;
-    q_mass = max(q_mass, 0);
-
-    eta_mass = zeros(L,1);
-    eta_mass(1) = q_mass(1);
-    for n = 2:L
-        conv_sum = 0;
-        for m = 1:n-1
-            conv_sum = conv_sum + eta_mass(m) * q_mass(n-m);
-        end
-        eta_mass(n) = q_mass(n) + conv_sum;
-    end
-
-    eta_rate = eta_mass / dt;
-end
-
-function A = ER_network(N, k_avg)
-    A = sprand(N, N, k_avg/(N-1));
-    A = spones(triu(A,1));
-    A = A + A';
-end
+import math
+from pathlib import Path
+
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import sparse
+
+
+def exp5_mechanism_decomposition_aligned_final_theory():
+   
+    dt = 0.01
+    Tmax = 12.0
+    t_series = np.arange(0.0, Tmax + dt, dt)
+
+    P = {}
+    P["N"] = 1000
+    P["k_avg"] = 10
+
+ 
+    P["aR"] = 2.0
+    P["bR"] = 0.5
+    P["aI"] = 0.8
+    P["betaA"] = 1.2
+    P["betaN"] = 1.0
+
+   
+    P["kappaN"] = 1.0
+    P["kappa_ratio"] = 0.5   # kappaA = kappaN * kappa_ratio
+    P["chiA"] = 0.5
+    P["chiN"] = 1.0
+
+  
+    P["gamma_mem"] = 1.0
+    P["uNN"] = 0.1
+    P["uNA"] = 0.05
+    P["uAA"] = 0.01
+    P["c"] = 0.02
+    P["behavior_dt"] = 1.0
+
+ 
+    P["init_rho"] = 0.05
+    P["init_p"] = 0.05
+
+
+    experiments = []
+
+    # 1. Full Model
+    experiments.append({
+        "name": "Full Model",
+        "params_override": {}
+    })
+
+    # 2. No Game
+    experiments.append({
+        "name": "No Game (Fixed Behavior)",
+        "params_override": {"no_game": True}
+    })
+
+    # 3. Markovian Spread
+    mean_tau_A = P["betaA"] * math.gamma(1.0 + 1.0 / P["aI"])
+    mean_tau_N = P["betaN"] * math.gamma(1.0 + 1.0 / P["aI"])
+    experiments.append({
+        "name": "Markovian Spread (alpha_I=1)",
+        "params_override": {
+            "aI": 1.0,
+            "betaA": mean_tau_A,
+            "betaN": mean_tau_N
+        }
+    })
+
+    # 4. Instantaneous Risk
+    experiments.append({
+        "name": "Instantaneous Risk (gamma->infinity)",
+        "params_override": {"gamma_mem": 1e9}
+    })
+
+    # 5. Self-interest Only
+    experiments.append({
+        "name": "Self-interest Only",
+        "params_override": {
+            "kappa_ratio": 1.0,
+            "betaA": P["betaN"]
+        }
+    })
+
+    # 6. Altruism Only
+    experiments.append({
+        "name": "Altruism Only",
+        "params_override": {
+            "chiA": P["chiN"]
+        }
+    })
+
+
+    results = {}
+    num_exps = len(experiments)
+
+
+    rng_net = np.random.default_rng(1)
+    Adj_Fixed = ER_network(P["N"], P["k_avg"], rng=rng_net)
+
+    for i, exp_cfg in enumerate(experiments, start=1):
+        exp_name = exp_cfg["name"]
+        print(f"Solving ({i}/{num_exps}): {exp_name} ...")
+
+        CurrentP = P.copy()
+        CurrentP.update(exp_cfg["params_override"])
+
+        rho, x = solve_theory_ablation_aligned(dt, Tmax, CurrentP, Adj_Fixed)
+
+        vname = make_valid_name(exp_name)
+        results[vname] = {
+            "rho": rho,
+            "x": x,
+            "display_name": exp_name
+        }
+
+  
+    print("Plotting results...")
+
+    fig, axes = plt.subplots(2, 1, figsize=(10, 9), facecolor="white")
+    ax1, ax2 = axes
+
+    cmap = plt.get_cmap("tab10")
+    colors = [cmap(i) for i in range(num_exps)]
+    linestyles = ['-', '--', ':', '-.', '-', ':']
+    linewidths = [2.5] * num_exps
+
+
+    all_rho = []
+    for i, exp_cfg in enumerate(experiments):
+        vname = make_valid_name(exp_cfg["name"])
+        rr = results[vname]["rho"].reshape(-1)
+        all_rho.append(rr)
+
+        ax1.plot(
+            t_series,
+            rr,
+            label=exp_cfg["name"],
+            color=colors[i],
+            linestyle=linestyles[i],
+            linewidth=linewidths[i]
+        )
+
+    all_rho_concat = np.concatenate(all_rho)
+    ax1.set_title("Mechanism Ablation Study", fontsize=16)
+    ax1.set_ylabel(r"Infection Density $\rho(t)$", fontsize=14)
+    ax1.set_xlim(0, Tmax)
+    ax1.set_ylim(0, min(1.0, 1.15 * np.max(all_rho_concat)))
+    ax1.grid(True)
+    ax1.legend(loc="lower right", fontsize=10, ncol=2)
+    ax1.tick_params(labelsize=12)
+
+ 
+    all_x = []
+    for i, exp_cfg in enumerate(experiments):
+        vname = make_valid_name(exp_cfg["name"])
+        xx = results[vname]["x"].reshape(-1)
+        all_x.append(xx)
+
+        ax2.plot(
+            t_series,
+            xx,
+            label=exp_cfg["name"],
+            color=colors[i],
+            linestyle=linestyles[i],
+            linewidth=linewidths[i]
+        )
+
+    all_x_concat = np.concatenate(all_x)
+    ax2.set_ylabel(r"Protection Fraction $x(t)$", fontsize=14)
+    ax2.set_xlabel(r"Time $t$", fontsize=14)
+    ax2.set_xlim(0, Tmax)
+    ax2.set_ylim(0, min(1.0, 1.15 * np.max(all_x_concat)))
+    ax2.grid(True)
+    ax2.tick_params(labelsize=12)
+
+    plt.tight_layout()
+
+    out_dir = Path("AAA")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    fig.savefig(out_dir / "机制分解.png", dpi=300, bbox_inches="tight")
+    fig.savefig(out_dir / "机制分解.jpg", dpi=300, bbox_inches="tight")
+
+    print("\nAll variables have been returned from the function.")
+    return results, experiments, P, t_series, Adj_Fixed
+
+
+
+def solve_theory_ablation_aligned(dt, Tmax, P, Adj):
+    """
+    Parameters
+    ----------
+    dt : float
+    Tmax : float
+    P : dict
+    Adj : scipy.sparse matrix
+
+    Returns
+    -------
+    rho_series : np.ndarray, shape (nSteps+1,)
+    x_series   : np.ndarray, shape (nSteps+1,)
+    """
+
+ 
+    rng = np.random.default_rng(1)
+
+    n_steps = int(np.ceil(Tmax / dt))
+    rho_series = np.zeros(n_steps + 1, dtype=float)
+    x_series = np.zeros(n_steps + 1, dtype=float)
+
+    kappaA = P["kappaN"] * P["kappa_ratio"]
+    kappaN = P["kappaN"]
+    game_on = not (P.get("no_game", False) is True)
+
+    deg = np.asarray(Adj.sum(axis=1)).ravel()
+    deg = np.maximum(deg, 1e-20)
+
+    # --- Infection-age truncation from recovery survival ---
+    eps_tail = 1e-8
+    tauI_max = P["bR"] * (np.log(1.0 / eps_tail)) ** (1.0 / P["aR"])
+    L_I = int(np.ceil(min(Tmax, tauI_max) / dt)) + 1
+
+    # Recovery conditional probability per dt interval
+    p_rec = weibull_condprob(L_I, dt, P["aR"], P["bR"])
+    sRec = 1.0 - p_rec
+    sRec_row = sRec.reshape(1, -1)
+
+    # Strategy-dependent infection-age kernel eta(tau_I | X)
+    eta_rate_A = renewal_attempt_kernel(L_I, dt, P["aI"], P["betaA"])
+    eta_rate_N = renewal_attempt_kernel(L_I, dt, P["aI"], P["betaN"])
+    etaA = eta_rate_A.reshape(-1)
+    etaN = eta_rate_N.reshape(-1)
+
+    # --- Initialization ---
+    PA = np.zeros(P["N"], dtype=float)
+    num_init_p = max(1, int(np.round(P["init_p"] * P["N"])))
+    PA[rng.permutation(P["N"])[:num_init_p]] = 1.0
+
+    IA_age = np.zeros((P["N"], L_I), dtype=float)
+    IN_age = np.zeros((P["N"], L_I), dtype=float)
+
+    num_init_inf = max(1, int(np.round(P["init_rho"] * P["N"])))
+    init_inf_idx = rng.permutation(P["N"])[:num_init_inf]
+
+    IA_age[init_inf_idx, 0] = PA[init_inf_idx]
+    IN_age[init_inf_idx, 0] = 1.0 - PA[init_inf_idx]
+
+    # Memory state H only
+    H = np.zeros(P["N"], dtype=float)
+    next_update_time = P["behavior_dt"] * rng.random(P["N"])
+
+    rho_series[0] = np.mean(IA_age.sum(axis=1) + IN_age.sum(axis=1))
+    x_series[0] = np.mean(PA)
+
+    if P["gamma_mem"] > 1e6:
+        decayH = 0.0
+        addH = 1.0
+    elif P["gamma_mem"] > 0:
+        decayH = np.exp(-P["gamma_mem"] * dt)
+        addH = 1.0 - decayH
+    else:
+        decayH = 0.0
+        addH = 1.0
+
+    t_now = 0.0
+
+    for step in range(n_steps):
+        t_end = t_now + dt
+
+        # ---------------- (1) Current infected masses ----------------
+        IA_before = IA_age.sum(axis=1)
+        IN_before = IN_age.sum(axis=1)
+        I_before = IA_before + IN_before
+
+        # ---------------- (2) Source-side pressure ----------------
+        phi_A = kappaA * (IA_age @ etaA)
+        phi_N = kappaN * (IN_age @ etaN)
+        Phi = phi_A + phi_N
+
+        # ---------------- (3) Spatial aggregation ----------------
+        Lambda = Adj @ Phi
+
+        # ---------------- (4) Memory evolution ----------------
+        if P["gamma_mem"] > 1e6 or P["gamma_mem"] <= 0:
+            H = np.asarray(Lambda).ravel()
+        else:
+            H = decayH * H + addH * np.asarray(Lambda).ravel()
+
+        H = np.maximum(H, 0.0)
+
+        # ---------------- (5) Infection: NO Jensen correction ----------------
+        SA = np.maximum(0.0, PA - IA_before)
+        SN = np.maximum(0.0, (1.0 - PA) - IN_before)
+
+        p_inf_A = 1.0 - np.exp(-P["chiA"] * H * dt)
+        p_inf_N = 1.0 - np.exp(-P["chiN"] * H * dt)
+        p_inf_A = np.clip(p_inf_A, 0.0, 1.0)
+        p_inf_N = np.clip(p_inf_N, 0.0, 1.0)
+
+        newA = SA * p_inf_A
+        newN = SN * p_inf_N
+
+        # ---------------- (6) Recovery + infection-age shift ----------------
+        IA_surv = IA_age * sRec_row
+        IN_surv = IN_age * sRec_row
+
+        IA_next = np.zeros((P["N"], L_I), dtype=float)
+        IN_next = np.zeros((P["N"], L_I), dtype=float)
+        IA_next[:, 0] = newA
+        IN_next[:, 0] = newN
+
+        if L_I > 1:
+            IA_next[:, 1:] = IA_surv[:, :-1]
+            IN_next[:, 1:] = IN_surv[:, :-1]
+
+        IA_age = IA_next
+        IN_age = IN_next
+
+        IA_after = IA_age.sum(axis=1)
+        IN_after = IN_age.sum(axis=1)
+        I_after = IA_after + IN_after
+
+        # ---------------- (7) Game update ----------------
+        due = next_update_time <= (t_end + 1e-12)
+        if np.any(due):
+            if game_on:
+                neigh_A = Adj @ PA
+                neigh_A = np.asarray(neigh_A).ravel()
+                neigh_N = deg - neigh_A
+
+                rho_global = np.mean(I_after)
+                F_risk = 1.0 / max(1e-5, 1.0 - rho_global)
+
+                pi_N = P["uNN"] * neigh_N + P["uNA"] * neigh_A
+                pi_A = (P["uNA"] - P["c"]) * neigh_N + P["uAA"] * neigh_A
+
+                z_N = pi_N
+                z_A = pi_A * F_risk
+
+                max_z = np.maximum(z_N, z_A)
+                prob_A = np.exp(z_A - max_z) / (
+                    np.exp(z_N - max_z) + np.exp(z_A - max_z) + 1e-20
+                )
+
+                idx_due = np.where(due)[0]
+                prob_due = prob_A[idx_due]
+                PA[idx_due] = prob_due
+
+                # Repartition infection-age mass by CURRENT strategy state
+                I_age_total = IA_age[idx_due, :] + IN_age[idx_due, :]
+                IA_age[idx_due, :] = I_age_total * prob_due[:, None]
+                IN_age[idx_due, :] = I_age_total * (1.0 - prob_due)[:, None]
+
+            next_update_time[due] += P["behavior_dt"]
+
+        # ---------------- (8) Record ----------------
+        rho_series[step + 1] = np.mean(IA_age.sum(axis=1) + IN_age.sum(axis=1))
+        x_series[step + 1] = np.mean(PA)
+        t_now = t_end
+
+    return rho_series, x_series
+
+
+# ========================================================================
+# Helper functions
+# ========================================================================
+def weibull_condprob(L, dt, alpha, beta):
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+    dH = (tau1 / beta) ** alpha - (tau0 / beta) ** alpha
+    pcond = -np.expm1(-dH)
+    pcond = np.clip(pcond, 0.0, 1.0)
+    return pcond
+
+
+def renewal_attempt_kernel(L, dt, alpha, beta):
+    """
+    Discrete renewal version of Eq. (10)
+
+      eta(t) = psi(t) + integral_0^t eta(s) psi(t-s) ds
+
+    q_mass(n) = P(T in ((n-1)dt, n dt]) for Weibull waiting-time T
+    eta_mass(n) = expected number of attempt events in nth time bin
+    eta_rate = eta_mass / dt
+    """
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+
+    surv0 = np.exp(-((tau0 / beta) ** alpha))
+    surv1 = np.exp(-((tau1 / beta) ** alpha))
+    q_mass = surv0 - surv1
+    q_mass = np.maximum(q_mass, 0.0)
+
+    eta_mass = np.zeros(L, dtype=float)
+    eta_mass[0] = q_mass[0]
+
+    for n in range(1, L):
+        conv_sum = 0.0
+        for m in range(n):
+            conv_sum += eta_mass[m] * q_mass[n - 1 - m]
+        eta_mass[n] = q_mass[n] + conv_sum
+
+    eta_rate = eta_mass / dt
+    return eta_rate
+
+
+def ER_network(N, k_avg, rng=None):
+    """
+    MATLAB:
+        A = sprand(N, N, k_avg/(N-1));
+        A = spones(triu(A,1));
+        A = A + A';
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+
+    p = k_avg / (N - 1)
+
+    upper_mask = rng.random((N, N)) < p
+    upper_mask = np.triu(upper_mask, k=1)
+
+    rows, cols = np.where(upper_mask)
+    data = np.ones(len(rows), dtype=float)
+
+    A_upper = sparse.csr_matrix((data, (rows, cols)), shape=(N, N))
+    A = A_upper + A_upper.T
+    return A.tocsr()
+
+
+def make_valid_name(name):
+    
+    s = name.strip()
+    s = s.replace(" ", "_")
+    s = s.replace("-", "_")
+    s = s.replace("(", "")
+    s = s.replace(")", "")
+    s = s.replace(",", "")
+    s = s.replace(".", "")
+    s = s.replace("$", "")
+    s = s.replace("\\", "")
+    s = s.replace("{", "")
+    s = s.replace("}", "")
+    s = s.replace(">", "gt")
+    s = s.replace("<", "lt")
+    s = s.replace("=", "eq")
+    s = s.replace(":", "_")
+    while "__" in s:
+        s = s.replace("__", "_")
+    return s
+
+
+if __name__ == "__main__":
+    results, experiments, P, t_series, Adj_Fixed = (
+        exp5_mechanism_decomposition_aligned_final_theory()
+    )
+
+    print("\nDone.")
+    print("Experiments:")
+    for exp_cfg in experiments:
+        print(" -", exp_cfg["name"])
+
+    print("\nReturned keys in results:")
+    for k in results.keys():
+        print(" -", k)
