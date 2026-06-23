@@ -1,406 +1,568 @@
-function exp6_pulse_disturbance_aligned_to_theory_new11()
-% ============================================================
-% Figure 6 / Pulse & Step Disturbance Experiment
-% 底层理论求解器已对齐 theory代码.txt
-% 其余实验结构、场景设置与原代码保持一致。
-% ============================================================
-
-clc; clear; close all;
-
-%% ------------------ 1. 实验参数设置 ------------------
-dt = 0.01;
-Tmax = 40;
-t_series = 0:dt:Tmax;
-
-% --- 关键时间节点 ---
-T_early_step      = 3;   % 早期永久阶跃
-T_steady_start    = 20;  % 稳态阶段开始施加干扰
-T_pulse_duration  = 5;   % 临时脉冲持续时间
-T_steady_pulse_end = T_steady_start + T_pulse_duration;
-
-% --- 干扰强度参数 ---
-pulse_kappaN_factor = 2.0;
-pulse_c_factor      = 3.0;
-
-% --- 理论模型参数（对齐 theory代码.txt） ---
-N = 1000;
-k_avg = 10;
-aR = 2.0; bR = 0.5;
-aI = 0.8; betaA = 1.2; betaN = 1.0;
-kappaN_base = 1.0;
-kappa_ratio = 0.5;
-kappaA_base = kappa_ratio * kappaN_base;
-chiA = 0.4; chiN = 1.0;
-gamma_mem = 1.0;
-behavior_dt = 1.0;
-epsTail = 1e-8;
-
-% 初始条件
-init_rho = 0.05;
-init_p   = 0.05;
-
-% --- 三种博弈矩阵 ---
-PMs = struct();
-PMs(1).name = 'PM1 (Prisoner''s Dilemma)';
-PMs(1).uAA = 0.01; PMs(1).uNA = 0.05; PMs(1).uNN = 0.10; PMs(1).c = 0.02;
-
-PMs(2).name = 'PM2 (Intermediate)';
-PMs(2).uAA = 0.05; PMs(2).uNA = 0.05; PMs(2).uNN = 0.10; PMs(2).c = 0.01;
-
-PMs(3).name = 'PM3 (Coordination)';
-PMs(3).uAA = 0.10; PMs(3).uNA = 0.05; PMs(3).uNN = 0.01; PMs(3).c = 0.01;
-
-%% ------------------ 2. 网络构建 ------------------
-rng(1);
-Adj = ER_network(N, k_avg);
-deg = full(sum(Adj,2));
-deg = max(deg, 1e-20);
-fprintf('Theory engine initialized. N=%d, <k>=%.1f\n', N, k_avg);
-
-%% ------------------ 3. 循环三种博弈矩阵 ------------------
-for pm_idx = 1:3
-    CurrentPM = PMs(pm_idx);
-    fprintf('\nProcessing %s ...\n', CurrentPM.name);
-
-    uAA = CurrentPM.uAA;
-    uNA = CurrentPM.uNA;
-    uNN = CurrentPM.uNN;
-    c_base = CurrentPM.c;
-
-    kappaN_high = kappaN_base * pulse_kappaN_factor;
-    kappaA_high = kappa_ratio * kappaN_high;
-    c_high      = c_base * pulse_c_factor;
-
-    P_stat = struct( ...
-        'N', N, 'deg', deg, 'Adj', Adj, 'dt', dt, 'Tmax', Tmax, ...
-        'aR', aR, 'bR', bR, 'aI', aI, 'betaA', betaA, 'betaN', betaN, ...
-        'chiA', chiA, 'chiN', chiN, 'gamma_mem', gamma_mem, ...
-        'uNN', uNN, 'uNA', uNA, 'uAA', uAA, 'behavior_dt', behavior_dt, ...
-        'epsTail', epsTail);
-
-    fprintf('  Calculating scenarios...\n');
-
-    % [1] Baseline
-    [R_base, X_base] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        0, 0, ...
-        kappaA_base, kappaN_base, c_base, ...
-        0, 0, 0);
-
-    % [2] Holiday Temp
-    [R_hol_temp, X_hol_temp] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        T_steady_start, T_steady_pulse_end, ...
-        kappaA_base, kappaN_base, c_base, ...
-        kappaA_high, kappaN_high, c_base);
-
-    % [3] Fatigue Temp
-    [R_fat_temp, X_fat_temp] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        T_steady_start, T_steady_pulse_end, ...
-        kappaA_base, kappaN_base, c_base, ...
-        kappaA_base, kappaN_base, c_high);
-
-    % [4] Holiday Perm Early
-    [R_hol_early, X_hol_early] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        T_early_step, Tmax + 1, ...
-        kappaA_base, kappaN_base, c_base, ...
-        kappaA_high, kappaN_high, c_base);
-
-    % [5] Fatigue Perm Early
-    [R_fat_early, X_fat_early] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        T_early_step, Tmax + 1, ...
-        kappaA_base, kappaN_base, c_base, ...
-        kappaA_base, kappaN_base, c_high);
-
-    % [6] Holiday Perm Steady
-    [R_hol_steady, X_hol_steady] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        T_steady_start, Tmax + 1, ...
-        kappaA_base, kappaN_base, c_base, ...
-        kappaA_high, kappaN_high, c_base);
-
-    % [7] Fatigue Perm Steady
-    [R_fat_steady, X_fat_steady] = solve_theory_scenario_aligned(P_stat, init_rho, init_p, ...
-        T_steady_start, Tmax + 1, ...
-        kappaA_base, kappaN_base, c_base, ...
-        kappaA_base, kappaN_base, c_high);
-
-    %% ------------------ 4. 绘图 ------------------
-    fprintf('  Plotting results for %s...\n', CurrentPM.name);
-    figure('Color','w', 'Position', [50 50 1200 800]);
-
-    col_base        = [0.2 0.2 0.2];
-    col_temp        = [0 0.5 0];
-    col_perm_early  = [1 0.6 0];
-    col_perm_steady = [0.8 0 0];
-    col_shadow      = [0.92 0.92 0.92];
-    col_pulse_line  = [0.35 0.35 0.35];   % 深灰色脉冲起始时刻垂线
-
-    patch_x = [T_steady_start, T_steady_pulse_end, T_steady_pulse_end, T_steady_start];
-
-    % ================= 左列：Scenario A (Holiday) =================
-    subplot(2,2,1); hold on; grid on; box on;
-    all_R_hol = [R_base; R_hol_temp; R_hol_early; R_hol_steady];
-    y_lim_R = [0, max(all_R_hol)*1.1];
-    ylim(y_lim_R);
-    fill(patch_x, [y_lim_R(1), y_lim_R(1), y_lim_R(2), y_lim_R(2)], ...
-        col_shadow, 'EdgeColor', 'none', 'FaceAlpha', 0.5);
-    xline(T_early_step,   '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    xline(T_steady_start, '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    p1 = plot(t_series, R_base,       'Color', col_base,       'LineWidth', 2);
-    p2 = plot(t_series, R_hol_temp,   '--',    'Color', col_temp,       'LineWidth', 2);
-    p3 = plot(t_series, R_hol_early,  '-.',    'Color', col_perm_early, 'LineWidth', 2);
-    p4 = plot(t_series, R_hol_steady, ':',     'Color', col_perm_steady,'LineWidth', 3);
-    ylabel('Infection \rho(t)', 'FontSize', 12);
-    title('Scenario A: Holiday Gathering (Increased \kappa)', 'FontSize', 12, 'FontWeight', 'bold');
-    legend([p1,p2,p3,p4], {'Baseline', 'Temp Pulse (Steady)', 'Perm Step (Early)', 'Perm Step (Steady)'}, ...
-        'Location', 'best', 'FontSize', 9);
-    set(gca, 'Layer', 'top');
-
-    subplot(2,2,3); hold on; grid on; box on;
-    all_X_hol = [X_base; X_hol_temp; X_hol_early; X_hol_steady];
-    y_lim_X = [0, max(all_X_hol)*1.1];
-    ylim(y_lim_X);
-    fill(patch_x, [y_lim_X(1), y_lim_X(1), y_lim_X(2), y_lim_X(2)], ...
-        col_shadow, 'EdgeColor', 'none', 'FaceAlpha', 0.5);
-    xline(T_early_step,   '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    xline(T_steady_start, '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    plot(t_series, X_base,       'Color', col_base,       'LineWidth', 2);
-    plot(t_series, X_hol_temp,   '--',    'Color', col_temp,       'LineWidth', 2);
-    plot(t_series, X_hol_early,  '-.',    'Color', col_perm_early, 'LineWidth', 2);
-    plot(t_series, X_hol_steady, ':',     'Color', col_perm_steady,'LineWidth', 3);
-    ylabel('Adoption x(t)', 'FontSize', 12);
-    xlabel('Time', 'FontSize', 12);
-    set(gca, 'Layer', 'top');
-
-    % ================= 右列：Scenario B (Fatigue) =================
-    subplot(2,2,2); hold on; grid on; box on;
-    all_R_fat = [R_base; R_fat_temp; R_fat_early; R_fat_steady];
-    y_lim_R_fat = [0, max(all_R_fat)*1.1];
-    ylim(y_lim_R_fat);
-    fill(patch_x, [y_lim_R_fat(1), y_lim_R_fat(1), y_lim_R_fat(2), y_lim_R_fat(2)], ...
-        col_shadow, 'EdgeColor', 'none', 'FaceAlpha', 0.5);
-    xline(T_early_step,   '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    xline(T_steady_start, '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    plot(t_series, R_base,       'Color', col_base,       'LineWidth', 2);
-    plot(t_series, R_fat_temp,   '--',    'Color', col_temp,       'LineWidth', 2);
-    plot(t_series, R_fat_early,  '-.',    'Color', col_perm_early, 'LineWidth', 2);
-    plot(t_series, R_fat_steady, ':',     'Color', col_perm_steady,'LineWidth', 3);
-    ylabel('Infection \rho(t)', 'FontSize', 12);
-    title('Scenario B: Protection Fatigue (Increased Cost c)', 'FontSize', 12, 'FontWeight', 'bold');
-    set(gca, 'Layer', 'top');
-
-    subplot(2,2,4); hold on; grid on; box on;
-    all_X_fat = [X_base; X_fat_temp; X_fat_early; X_fat_steady];
-    y_lim_X_fat = [0, max(all_X_fat)*1.1];
-    ylim(y_lim_X_fat);
-    fill(patch_x, [y_lim_X_fat(1), y_lim_X_fat(1), y_lim_X_fat(2), y_lim_X_fat(2)], ...
-        col_shadow, 'EdgeColor', 'none', 'FaceAlpha', 0.5);
-    xline(T_early_step,   '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    xline(T_steady_start, '--', 'Color', col_pulse_line, 'LineWidth', 1.6);
-    plot(t_series, X_base,       'Color', col_base,       'LineWidth', 2);
-    plot(t_series, X_fat_temp,   '--',    'Color', col_temp,       'LineWidth', 2);
-    plot(t_series, X_fat_early,  '-.',    'Color', col_perm_early, 'LineWidth', 2);
-    plot(t_series, X_fat_steady, ':',     'Color', col_perm_steady,'LineWidth', 3);
-    ylabel('Adoption x(t)', 'FontSize', 12);
-    xlabel('Time', 'FontSize', 12);
-    set(gca, 'Layer', 'top');
-
-    sgtitle(['System Resilience vs. Regime Shift (' CurrentPM.name ')'], ...
-        'FontSize', 16, 'FontWeight', 'bold');
-
-    saveas(gcf, ['PulseDisturbance_PM' num2str(pm_idx) '_aligned_to_theory_code1.fig']);
-    saveas(gcf, ['PulseDisturbance_PM' num2str(pm_idx) '_aligned_to_theory_code1.jpg']);
-end
-
-end
-
-%% ===================== 对齐 theory代码.txt 的理论求解器 =====================
-function [rho_res, x_res] = solve_theory_scenario_aligned(P, init_rho, init_p, ...
-    t_mod_start, t_mod_end, ...
-    kB_A, kB_N, c_base, ...
-    kP_A, kP_N, c_pulse)
-
-    % ---- Unpack ----
-    dt = P.dt; Tmax = P.Tmax; N = P.N; deg = P.deg; Adj = P.Adj;
-    aR = P.aR; bR = P.bR; aI = P.aI; betaA = P.betaA; betaN = P.betaN;
-    chiA = P.chiA; chiN = P.chiN; gamma_mem = P.gamma_mem;
-    uNN = P.uNN; uNA = P.uNA; uAA = P.uAA; behavior_dt = P.behavior_dt;
-    epsTail = P.epsTail;
-
-    nSteps = ceil(Tmax / dt);
-
-    % ---- 感染龄截断与核函数（对齐 theory代码.txt） ----
-    tauI_max = bR * (log(1 / epsTail))^(1 / aR);
-    L_I = ceil(min(Tmax, tauI_max) / dt) + 1;
-
-    p_rec = weibull_condprob(L_I, dt, aR, bR);
-    sRec  = 1 - p_rec(:)';
-
-    eta_rate_A = renewal_attempt_kernel(L_I, dt, aI, betaA);
-    eta_rate_N = renewal_attempt_kernel(L_I, dt, aI, betaN);
-    etaA = eta_rate_A(:);
-    etaN = eta_rate_N(:);
-
-    % ---- 记忆核离散系数（对齐 theory代码.txt） ----
-    if gamma_mem > 0
-        decayH = exp(-gamma_mem * dt);
-        addH   = 1 - decayH;
-    else
-        decayH = 0;
-        addH   = 1;
-    end
-
-    % ---- 初始化 ----
-    PA = zeros(N,1);
-    PA(randperm(N, max(1, round(init_p * N)))) = 1.0;
-
-    IA_age = zeros(N, L_I);
-    IN_age = zeros(N, L_I);
-    init_inf_idx = randperm(N, max(1, round(init_rho * N)));
-    IA_age(init_inf_idx,1) = PA(init_inf_idx);
-    IN_age(init_inf_idx,1) = 1 - PA(init_inf_idx);
-
-    H = zeros(N,1);
-    next_update_time = behavior_dt * rand(N,1);
-
-    rho_res = zeros(nSteps + 1, 1);
-    x_res   = zeros(nSteps + 1, 1);
-    rho_res(1) = mean(sum(IA_age,2) + sum(IN_age,2));
-    x_res(1)   = mean(PA);
-
-    t_now = 0;
-
-    for step = 1:nSteps
-        t_end = t_now + dt;
-
-        % ---- 动态参数切换 ----
-        if (t_now >= t_mod_start) && (t_now < t_mod_end)
-            cur_kA = kP_A;
-            cur_kN = kP_N;
-            cur_c  = c_pulse;
-        else
-            cur_kA = kB_A;
-            cur_kN = kB_N;
-            cur_c  = c_base;
-        end
-
-        % ---------------- (1) 当前感染质量 ----------------
-        IA_before = sum(IA_age, 2);
-        IN_before = sum(IN_age, 2);
-        I_before  = IA_before + IN_before;
-
-        % ---------------- (2) 源侧感染压力 Phi ----------------
-        phi_A = cur_kA * (IA_age * etaA);
-        phi_N = cur_kN * (IN_age * etaN);
-        Phi   = phi_A + phi_N;
-
-        % ---------------- (3) 空间聚合 Lambda ----------------
-        Lambda = Adj * Phi;
-
-        % ---------------- (4) 记忆更新 H ----------------
-        if gamma_mem > 0
-            H = decayH * H + addH * Lambda;
-        else
-            H = Lambda;
-        end
-        H = max(H, 0);
-
-        % ---------------- (5) 感染更新 ----------------
-        SA = max(0, PA - IA_before);
-        SN = max(0, (1 - PA) - IN_before);
-
-        p_inf_A = 1 - exp(-chiA * H * dt);
-        p_inf_N = 1 - exp(-chiN * H * dt);
-        p_inf_A = min(max(p_inf_A, 0), 1);
-        p_inf_N = min(max(p_inf_N, 0), 1);
-
-        newA = SA .* p_inf_A;
-        newN = SN .* p_inf_N;
-
-        % ---------------- (6) 恢复 + 感染龄推进 ----------------
-        IA_surv = IA_age .* sRec;
-        IN_surv = IN_age .* sRec;
-
-        IA_next = zeros(N, L_I);
-        IN_next = zeros(N, L_I);
-        IA_next(:,1) = newA;
-        IN_next(:,1) = newN;
-        IA_next(:,2:end) = IA_surv(:,1:end-1);
-        IN_next(:,2:end) = IN_surv(:,1:end-1);
-
-        IA_age = IA_next;
-        IN_age = IN_next;
-
-        I_after = sum(IA_age,2) + sum(IN_age,2);
-
-        % ---------------- (7) 博弈更新 ----------------
-        due = (next_update_time <= t_end + 1e-12);
-        if any(due)
-            neigh_A = Adj * PA;
-            neigh_N = deg - neigh_A;
-            rho_global = mean(I_after);
-            F_risk = 1 / max(1e-5, 1 - rho_global);
-
-            pi_N = uNN .* neigh_N + uNA .* neigh_A;
-            pi_A = (uNA - cur_c) .* neigh_N + uAA .* neigh_A;
-            z_N  = pi_N;
-            z_A  = pi_A .* F_risk;
-
-            max_z  = max(z_N, z_A);
-            prob_A = exp(z_A - max_z) ./ (exp(z_N - max_z) + exp(z_A - max_z) + 1e-20);
-
-            idx_due = find(due);
-            prob_due = prob_A(idx_due);
-            PA(idx_due) = prob_due;
-
-            % 对齐 theory代码.txt：按当前策略概率重新分配感染龄质量
-            I_age_total = IA_age(idx_due,:) + IN_age(idx_due,:);
-            IA_age(idx_due,:) = I_age_total .* prob_due;
-            IN_age(idx_due,:) = I_age_total .* (1 - prob_due);
-
-            next_update_time(idx_due) = next_update_time(idx_due) + behavior_dt;
-        end
-
-        % ---------------- (8) 记录 ----------------
-        rho_res(step + 1) = mean(sum(IA_age,2) + sum(IN_age,2));
-        x_res(step + 1)   = mean(PA);
-        t_now = t_end;
-    end
-end
-
-%% ===================== 辅助函数 =====================
-function pcond = weibull_condprob(L, dt, alpha, beta)
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
-    dH = (tau1 ./ beta).^alpha - (tau0 ./ beta).^alpha;
-    pcond = -expm1(-dH);
-    pcond = min(max(pcond, 0), 1)';
-end
-
-function eta_rate = renewal_attempt_kernel(L, dt, alpha, beta)
-% 离散 renewal 版本的尝试核
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
-
-    surv0 = exp(-(tau0 ./ beta).^alpha);
-    surv1 = exp(-(tau1 ./ beta).^alpha);
-    q_mass = surv0 - surv1;
-    q_mass = max(q_mass, 0);
-
-    eta_mass = zeros(L,1);
-    eta_mass(1) = q_mass(1);
-    for n = 2:L
-        conv_sum = 0;
-        for m = 1:n-1
-            conv_sum = conv_sum + eta_mass(m) * q_mass(n-m);
-        end
-        eta_mass(n) = q_mass(n) + conv_sum;
-    end
-
-    eta_rate = eta_mass / dt;
-end
-
-function A = ER_network(N, k_avg)
-    A = sprand(N, N, k_avg / N) > 0;
-    A = triu(A, 1);
-    A = A + A';
-    A = sparse(A);
-end
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import sparse
+
+
+def exp6_pulse_disturbance_aligned_to_theory_new11():
+  
+    dt = 0.01
+    Tmax = 40.0
+    n_steps = int(np.ceil(Tmax / dt))
+    t_series = np.arange(n_steps + 1) * dt
+
+
+    T_early_step = 3.0
+    T_steady_start = 20.0
+    T_pulse_duration = 5.0
+    T_steady_pulse_end = T_steady_start + T_pulse_duration
+
+   
+    pulse_kappaN_factor = 2.0
+    pulse_c_factor = 3.0
+
+  
+    N = 1000
+    k_avg = 10
+    aR = 2.0
+    bR = 0.5
+    aI = 0.8
+    betaA = 1.2
+    betaN = 1.0
+
+    kappaN_base = 1.0
+    kappa_ratio = 0.5
+    kappaA_base = kappa_ratio * kappaN_base
+
+    chiA = 0.4
+    chiN = 1.0
+    gamma_mem = 1.0
+    behavior_dt = 1.0
+    eps_tail = 1e-8
+
+   
+    init_rho = 0.05
+    init_p = 0.05
+
+    
+    PMs = [
+        {
+            "name": "PM1 (Prisoner's Dilemma)",
+            "uAA": 0.01,
+            "uNA": 0.05,
+            "uNN": 0.10,
+            "c": 0.02,
+        },
+        {
+            "name": "PM2 (Intermediate)",
+            "uAA": 0.05,
+            "uNA": 0.05,
+            "uNN": 0.10,
+            "c": 0.01,
+        },
+        {
+            "name": "PM3 (Coordination)",
+            "uAA": 0.10,
+            "uNA": 0.05,
+            "uNN": 0.01,
+            "c": 0.01,
+        },
+    ]
+
+ 
+    rng = np.random.default_rng(1)
+
+    Adj = ER_network(N, k_avg, rng)
+    deg = np.asarray(Adj.sum(axis=1)).ravel()
+    deg = np.maximum(deg, 1e-20)
+
+    print(f"Theory engine initialized. N={N}, <k>={k_avg:.1f}")
+
+    all_results = {
+        "t_series": t_series,
+        "PM_results": []
+    }
+
+
+    for pm_idx, current_pm in enumerate(PMs, start=1):
+        print(f"\nProcessing {current_pm['name']} ...")
+
+        uAA = current_pm["uAA"]
+        uNA = current_pm["uNA"]
+        uNN = current_pm["uNN"]
+        c_base = current_pm["c"]
+
+        kappaN_high = kappaN_base * pulse_kappaN_factor
+        kappaA_high = kappa_ratio * kappaN_high
+        c_high = c_base * pulse_c_factor
+
+        P_stat = {
+            "N": N,
+            "deg": deg,
+            "Adj": Adj,
+            "dt": dt,
+            "Tmax": Tmax,
+            "aR": aR,
+            "bR": bR,
+            "aI": aI,
+            "betaA": betaA,
+            "betaN": betaN,
+            "chiA": chiA,
+            "chiN": chiN,
+            "gamma_mem": gamma_mem,
+            "uNN": uNN,
+            "uNA": uNA,
+            "uAA": uAA,
+            "behavior_dt": behavior_dt,
+            "epsTail": eps_tail,
+        }
+
+        print("  Calculating scenarios...")
+
+        # [1] Baseline
+        R_base, X_base = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            0.0, 0.0,
+            kappaA_base, kappaN_base, c_base,
+            0.0, 0.0, 0.0,
+            rng
+        )
+
+        # [2] Holiday Temp
+        R_hol_temp, X_hol_temp = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            T_steady_start, T_steady_pulse_end,
+            kappaA_base, kappaN_base, c_base,
+            kappaA_high, kappaN_high, c_base,
+            rng
+        )
+
+        # [3] Fatigue Temp
+        R_fat_temp, X_fat_temp = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            T_steady_start, T_steady_pulse_end,
+            kappaA_base, kappaN_base, c_base,
+            kappaA_base, kappaN_base, c_high,
+            rng
+        )
+
+        # [4] Holiday Perm Early
+        R_hol_early, X_hol_early = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            T_early_step, Tmax + 1.0,
+            kappaA_base, kappaN_base, c_base,
+            kappaA_high, kappaN_high, c_base,
+            rng
+        )
+
+        # [5] Fatigue Perm Early
+        R_fat_early, X_fat_early = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            T_early_step, Tmax + 1.0,
+            kappaA_base, kappaN_base, c_base,
+            kappaA_base, kappaN_base, c_high,
+            rng
+        )
+
+        # [6] Holiday Perm Steady
+        R_hol_steady, X_hol_steady = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            T_steady_start, Tmax + 1.0,
+            kappaA_base, kappaN_base, c_base,
+            kappaA_high, kappaN_high, c_base,
+            rng
+        )
+
+        # [7] Fatigue Perm Steady
+        R_fat_steady, X_fat_steady = solve_theory_scenario_aligned(
+            P_stat, init_rho, init_p,
+            T_steady_start, Tmax + 1.0,
+            kappaA_base, kappaN_base, c_base,
+            kappaA_base, kappaN_base, c_high,
+            rng
+        )
+
+      
+        pm_result = {
+            "name": current_pm["name"],
+            "baseline": {"R": R_base, "X": X_base},
+            "holiday_temp": {"R": R_hol_temp, "X": X_hol_temp},
+            "fatigue_temp": {"R": R_fat_temp, "X": X_fat_temp},
+            "holiday_early": {"R": R_hol_early, "X": X_hol_early},
+            "fatigue_early": {"R": R_fat_early, "X": X_fat_early},
+            "holiday_steady": {"R": R_hol_steady, "X": X_hol_steady},
+            "fatigue_steady": {"R": R_fat_steady, "X": X_fat_steady},
+        }
+        all_results["PM_results"].append(pm_result)
+
+        
+        print(f"  Plotting results for {current_pm['name']}...")
+
+        fig, axes = plt.subplots(2, 2, figsize=(12, 8), facecolor="white")
+
+        col_base = (0.2, 0.2, 0.2)
+        col_temp = (0.0, 0.5, 0.0)
+        col_perm_early = (1.0, 0.6, 0.0)
+        col_perm_steady = (0.8, 0.0, 0.0)
+        col_shadow = (0.92, 0.92, 0.92)
+        col_pulse_line = (0.35, 0.35, 0.35)
+
+      
+        ax = axes[0, 0]
+        ax.grid(True)
+        ax.set_axisbelow(True)
+
+        all_R_hol = np.concatenate([
+            R_base, R_hol_temp, R_hol_early, R_hol_steady
+        ])
+        y_max = max(float(np.max(all_R_hol)) * 1.1, 1e-8)
+        ax.set_ylim(0, y_max)
+
+        ax.axvspan(T_steady_start, T_steady_pulse_end, color=col_shadow, alpha=0.5)
+        ax.axvline(T_early_step, linestyle="--", color=col_pulse_line, linewidth=1.6)
+        ax.axvline(T_steady_start, linestyle="--", color=col_pulse_line, linewidth=1.6)
+
+        p1, = ax.plot(t_series, R_base, color=col_base, linewidth=2, label="Baseline")
+        p2, = ax.plot(t_series, R_hol_temp, "--", color=col_temp, linewidth=2, label="Temp Pulse (Steady)")
+        p3, = ax.plot(t_series, R_hol_early, "-.", color=col_perm_early, linewidth=2, label="Perm Step (Early)")
+        p4, = ax.plot(t_series, R_hol_steady, ":", color=col_perm_steady, linewidth=3, label="Perm Step (Steady)")
+
+        ax.set_ylabel(r"Infection $\rho(t)$", fontsize=12)
+        ax.set_title("Scenario A: Holiday Gathering (Increased κ)", fontsize=12, fontweight="bold")
+        ax.legend(handles=[p1, p2, p3, p4], loc="best", fontsize=9)
+
+        
+        ax = axes[1, 0]
+        ax.grid(True)
+        ax.set_axisbelow(True)
+
+        all_X_hol = np.concatenate([
+            X_base, X_hol_temp, X_hol_early, X_hol_steady
+        ])
+        y_max = max(float(np.max(all_X_hol)) * 1.1, 1e-8)
+        ax.set_ylim(0, y_max)
+
+        ax.axvspan(T_steady_start, T_steady_pulse_end, color=col_shadow, alpha=0.5)
+        ax.axvline(T_early_step, linestyle="--", color=col_pulse_line, linewidth=1.6)
+        ax.axvline(T_steady_start, linestyle="--", color=col_pulse_line, linewidth=1.6)
+
+        ax.plot(t_series, X_base, color=col_base, linewidth=2)
+        ax.plot(t_series, X_hol_temp, "--", color=col_temp, linewidth=2)
+        ax.plot(t_series, X_hol_early, "-.", color=col_perm_early, linewidth=2)
+        ax.plot(t_series, X_hol_steady, ":", color=col_perm_steady, linewidth=3)
+
+        ax.set_ylabel(r"Adoption $x(t)$", fontsize=12)
+        ax.set_xlabel("Time", fontsize=12)
+
+       
+        ax = axes[0, 1]
+        ax.grid(True)
+        ax.set_axisbelow(True)
+
+        all_R_fat = np.concatenate([
+            R_base, R_fat_temp, R_fat_early, R_fat_steady
+        ])
+        y_max = max(float(np.max(all_R_fat)) * 1.1, 1e-8)
+        ax.set_ylim(0, y_max)
+
+        ax.axvspan(T_steady_start, T_steady_pulse_end, color=col_shadow, alpha=0.5)
+        ax.axvline(T_early_step, linestyle="--", color=col_pulse_line, linewidth=1.6)
+        ax.axvline(T_steady_start, linestyle="--", color=col_pulse_line, linewidth=1.6)
+
+        ax.plot(t_series, R_base, color=col_base, linewidth=2)
+        ax.plot(t_series, R_fat_temp, "--", color=col_temp, linewidth=2)
+        ax.plot(t_series, R_fat_early, "-.", color=col_perm_early, linewidth=2)
+        ax.plot(t_series, R_fat_steady, ":", color=col_perm_steady, linewidth=3)
+
+        ax.set_ylabel(r"Infection $\rho(t)$", fontsize=12)
+        ax.set_title("Scenario B: Protection Fatigue (Increased Cost c)", fontsize=12, fontweight="bold")
+
+      
+        ax = axes[1, 1]
+        ax.grid(True)
+        ax.set_axisbelow(True)
+
+        all_X_fat = np.concatenate([
+            X_base, X_fat_temp, X_fat_early, X_fat_steady
+        ])
+        y_max = max(float(np.max(all_X_fat)) * 1.1, 1e-8)
+        ax.set_ylim(0, y_max)
+
+        ax.axvspan(T_steady_start, T_steady_pulse_end, color=col_shadow, alpha=0.5)
+        ax.axvline(T_early_step, linestyle="--", color=col_pulse_line, linewidth=1.6)
+        ax.axvline(T_steady_start, linestyle="--", color=col_pulse_line, linewidth=1.6)
+
+        ax.plot(t_series, X_base, color=col_base, linewidth=2)
+        ax.plot(t_series, X_fat_temp, "--", color=col_temp, linewidth=2)
+        ax.plot(t_series, X_fat_early, "-.", color=col_perm_early, linewidth=2)
+        ax.plot(t_series, X_fat_steady, ":", color=col_perm_steady, linewidth=3)
+
+        ax.set_ylabel(r"Adoption $x(t)$", fontsize=12)
+        ax.set_xlabel("Time", fontsize=12)
+
+        fig.suptitle(
+            f"System Resilience vs. Regime Shift ({current_pm['name']})",
+            fontsize=16,
+            fontweight="bold"
+        )
+
+        fig.tight_layout(rect=[0, 0, 1, 0.96])
+
+        #
+        fig.savefig(f"PulseDisturbance_PM{pm_idx}_aligned_to_theory_code1.png", dpi=300)
+        fig.savefig(f"PulseDisturbance_PM{pm_idx}_aligned_to_theory_code1.jpg", dpi=300)
+        plt.close(fig)
+
+    return all_results
+
+
+
+
+def solve_theory_scenario_aligned(
+    P,
+    init_rho,
+    init_p,
+    t_mod_start,
+    t_mod_end,
+    kB_A,
+    kB_N,
+    c_base,
+    kP_A,
+    kP_N,
+    c_pulse,
+    rng=None
+):
+    if rng is None:
+        rng = np.random.default_rng()
+
+    # ---- Unpack ----
+    dt = P["dt"]
+    Tmax = P["Tmax"]
+    N = P["N"]
+    deg = P["deg"]
+    Adj = P["Adj"]
+
+    aR = P["aR"]
+    bR = P["bR"]
+    aI = P["aI"]
+    betaA = P["betaA"]
+    betaN = P["betaN"]
+
+    chiA = P["chiA"]
+    chiN = P["chiN"]
+    gamma_mem = P["gamma_mem"]
+
+    uNN = P["uNN"]
+    uNA = P["uNA"]
+    uAA = P["uAA"]
+    behavior_dt = P["behavior_dt"]
+    eps_tail = P["epsTail"]
+
+    n_steps = int(np.ceil(Tmax / dt))
+
+    
+    tauI_max = bR * (np.log(1.0 / eps_tail)) ** (1.0 / aR)
+    L_I = int(np.ceil(min(Tmax, tauI_max) / dt)) + 1
+
+    p_rec = weibull_condprob(L_I, dt, aR, bR)
+    s_rec = 1.0 - p_rec
+
+    eta_rate_A = renewal_attempt_kernel(L_I, dt, aI, betaA)
+    eta_rate_N = renewal_attempt_kernel(L_I, dt, aI, betaN)
+    etaA = eta_rate_A
+    etaN = eta_rate_N
+
+
+    if gamma_mem > 0:
+        decayH = np.exp(-gamma_mem * dt)
+        addH = 1.0 - decayH
+    else:
+        decayH = 0.0
+        addH = 1.0
+
+    
+    PA = np.zeros(N, dtype=float)
+    num_init_p = max(1, int(np.round(init_p * N)))
+    PA[rng.permutation(N)[:num_init_p]] = 1.0
+
+    IA_age = np.zeros((N, L_I), dtype=float)
+    IN_age = np.zeros((N, L_I), dtype=float)
+
+    num_init_inf = max(1, int(np.round(init_rho * N)))
+    init_inf_idx = rng.permutation(N)[:num_init_inf]
+    IA_age[init_inf_idx, 0] = PA[init_inf_idx]
+    IN_age[init_inf_idx, 0] = 1.0 - PA[init_inf_idx]
+
+    H = np.zeros(N, dtype=float)
+    next_update_time = behavior_dt * rng.random(N)
+
+    rho_res = np.zeros(n_steps + 1, dtype=float)
+    x_res = np.zeros(n_steps + 1, dtype=float)
+    rho_res[0] = np.mean(IA_age.sum(axis=1) + IN_age.sum(axis=1))
+    x_res[0] = np.mean(PA)
+
+    t_now = 0.0
+    sRec = s_rec.reshape(1, -1)
+
+    for step in range(n_steps):
+        t_end = t_now + dt
+
+       
+        if (t_now >= t_mod_start) and (t_now < t_mod_end):
+            cur_kA = kP_A
+            cur_kN = kP_N
+            cur_c = c_pulse
+        else:
+            cur_kA = kB_A
+            cur_kN = kB_N
+            cur_c = c_base
+
+      
+        IA_before = IA_age.sum(axis=1)
+        IN_before = IN_age.sum(axis=1)
+        I_before = IA_before + IN_before
+
+        
+        phi_A = cur_kA * (IA_age @ etaA)
+        phi_N = cur_kN * (IN_age @ etaN)
+        Phi = phi_A + phi_N
+
+       
+        Lambda = Adj @ Phi
+
+       
+        if gamma_mem > 0:
+            H = decayH * H + addH * Lambda
+        else:
+            H = Lambda.copy()
+        H = np.maximum(H, 0.0)
+
+       
+        SA = np.maximum(0.0, PA - IA_before)
+        SN = np.maximum(0.0, (1.0 - PA) - IN_before)
+
+        p_inf_A = 1.0 - np.exp(-chiA * H * dt)
+        p_inf_N = 1.0 - np.exp(-chiN * H * dt)
+        p_inf_A = np.clip(p_inf_A, 0.0, 1.0)
+        p_inf_N = np.clip(p_inf_N, 0.0, 1.0)
+
+        newA = SA * p_inf_A
+        newN = SN * p_inf_N
+
+       
+        IA_surv = IA_age * sRec
+        IN_surv = IN_age * sRec
+
+        IA_next = np.zeros((N, L_I), dtype=float)
+        IN_next = np.zeros((N, L_I), dtype=float)
+
+        IA_next[:, 0] = newA
+        IN_next[:, 0] = newN
+
+        if L_I > 1:
+            IA_next[:, 1:] = IA_surv[:, :-1]
+            IN_next[:, 1:] = IN_surv[:, :-1]
+
+        IA_age = IA_next
+        IN_age = IN_next
+
+        I_after = IA_age.sum(axis=1) + IN_age.sum(axis=1)
+
+       
+        due = next_update_time <= (t_end + 1e-12)
+        if np.any(due):
+            neigh_A = Adj @ PA
+            neigh_N = deg - neigh_A
+
+            rho_global = np.mean(I_after)
+            F_risk = 1.0 / max(1e-5, 1.0 - rho_global)
+
+            pi_N = uNN * neigh_N + uNA * neigh_A
+            pi_A = (uNA - cur_c) * neigh_N + uAA * neigh_A
+
+            z_N = pi_N
+            z_A = pi_A * F_risk
+
+            max_z = np.maximum(z_N, z_A)
+            prob_A = np.exp(z_A - max_z) / (
+                np.exp(z_N - max_z) + np.exp(z_A - max_z) + 1e-20
+            )
+
+            idx_due = np.where(due)[0]
+            prob_due = prob_A[idx_due]
+            PA[idx_due] = prob_due
+
+          
+            I_age_total = IA_age[idx_due, :] + IN_age[idx_due, :]
+            IA_age[idx_due, :] = I_age_total * prob_due[:, None]
+            IN_age[idx_due, :] = I_age_total * (1.0 - prob_due)[:, None]
+
+            next_update_time[idx_due] += behavior_dt
+
+     
+        rho_res[step + 1] = np.mean(IA_age.sum(axis=1) + IN_age.sum(axis=1))
+        x_res[step + 1] = np.mean(PA)
+
+        t_now = t_end
+
+    return rho_res, x_res
+
+
+
+
+def weibull_condprob(L, dt, alpha, beta):
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+    dH = (tau1 / beta) ** alpha - (tau0 / beta) ** alpha
+    pcond = -np.expm1(-dH)
+    pcond = np.clip(pcond, 0.0, 1.0)
+    return pcond
+
+
+def renewal_attempt_kernel(L, dt, alpha, beta):
+   
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+
+    surv0 = np.exp(-((tau0 / beta) ** alpha))
+    surv1 = np.exp(-((tau1 / beta) ** alpha))
+    q_mass = surv0 - surv1
+    q_mass = np.maximum(q_mass, 0.0)
+
+    eta_mass = np.zeros(L, dtype=float)
+    eta_mass[0] = q_mass[0]
+
+    for n in range(1, L):
+        conv_sum = 0.0
+        for m in range(n):
+            conv_sum += eta_mass[m] * q_mass[n - 1 - m]
+        eta_mass[n] = q_mass[n] + conv_sum
+
+    eta_rate = eta_mass / dt
+    return eta_rate
+
+
+def ER_network(N, k_avg, rng=None):
+    
+    if rng is None:
+        rng = np.random.default_rng()
+
+    p = k_avg / N
+
+    upper_mask = rng.random((N, N)) < p
+    upper_mask = np.triu(upper_mask, k=1)
+
+    rows, cols = np.where(upper_mask)
+    data = np.ones(len(rows), dtype=float)
+
+    A_upper = sparse.csr_matrix((data, (rows, cols)), shape=(N, N))
+    A = A_upper + A_upper.T
+    return A.tocsr()
+
+
+if __name__ == "__main__":
+    results = exp6_pulse_disturbance_aligned_to_theory_new11()
+    print("\nDone.")
+    print("Available PM cases:")
+    for item in results["PM_results"]:
+        print(" -", item["name"])
+```
