@@ -1,387 +1,464 @@
-%% diff_distfamily_threshold_heatmaps_PM3.m
-% PM3: threshold-distance heatmaps in the (kappa_1, zeta_1) plane
-% for three transmission-attempt waiting-time families under the
-% median-matched scheme.
-%
-% Families:
-%   1) Weibull        (alpha_W  = 0.8)
-%   2) Log-logistic   (alpha_LL = 2.0)
-%   3) Lomax          (a_L      = 2.0)
-%
-% Median-matched rule:
-%   The adopter / non-adopter medians are matched to the baseline Weibull
-%   setting used in the paper-consistent calculation:
-%       alpha_W = 0.8, beta_A = 1.2, beta_N = 1.0
-%
-% Output:
-%   四月实验结果图/diff_distfamily_threshold_heatmaps_PM3.fig
-%   四月实验结果图/diff_distfamily_threshold_heatmaps_PM3.jpg
+```python
+import pickle
+from pathlib import Path
 
-clc; clear; close all;
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
+from scipy.optimize import root_scalar, minimize_scalar
 
-%% ---------------- 1. Global baseline parameters ----------------
-dt    = 0.01;
-Tmax  = 20;
-k_avg = 10;
 
-% Recovery Weibull (unchanged)
-aR = 2.0;
-bR = 0.5;
+def diff_distfamily_threshold_heatmaps_PM3():
+  
 
-% Baseline attempt family for defining target medians
-alphaW_base = 0.8;
-betaA_base  = 1.2;   % adopter
-betaN_base  = 1.0;   % non-adopter
+    # ---------------- 1. Global baseline parameters ----------------
+    dt = 0.01
+    Tmax = 20.0
+    k_avg = 10.0
 
-% Source / receiver baseline for non-adopters (unchanged)
-kappa0 = 1.0;
-zeta0  = 1.0;
+    # Recovery Weibull (unchanged)
+    aR = 2.0
+    bR = 0.5
 
-% Baseline point to mark (unchanged)
-baseline_kappa1 = 0.5;
-baseline_zeta1  = 0.4;
+    # Baseline attempt family for defining target medians
+    alphaW_base = 0.8
+    betaA_base = 1.2   # adopter
+    betaN_base = 1.0   # non-adopter
 
-% Scan ranges (unchanged)
-kappa1_vec = linspace(0, 1, 121);
-zeta1_vec  = linspace(0, 1, 121);
+    # Source / receiver baseline for non-adopters (unchanged)
+    kappa0 = 1.0
+    zeta0 = 1.0
 
-% Fixed contour levels (unchanged)
-fixed_levels = [1, 1.5, 2, 3, 4];
+    # Baseline point to mark (unchanged)
+    baseline_kappa1 = 0.5
+    baseline_zeta1 = 0.4
 
-% Tail truncation
-epsTail = 1e-8;
+    # Scan ranges (unchanged)
+    kappa1_vec = np.linspace(0, 1, 121)
+    zeta1_vec = np.linspace(0, 1, 121)
 
-% Recovery support length
-max_tau_rec = bR * (log(1/epsTail))^(1/aR);
-L_R = ceil(min(Tmax, max_tau_rec) / dt) + 1;
-tauR = (0:L_R-1)' * dt;
-Psi_rec = exp(-(tauR ./ bR).^aR);
+    # Fixed contour levels (unchanged)
+    fixed_levels = np.array([1, 1.5, 2, 3, 4], dtype=float)
 
-%% ---------------- 2. PM3 settings (paper-consistent) -----------
-PM3.name = 'PM3';
-PM3.uAA  = 0.10;
-PM3.uNA  = 0.05;
-PM3.uNN  = 0.01;
-PM3.c    = 0.01;
+    # Tail truncation
+    epsTail = 1e-8
 
-%% ---------------- 3. Median-matched family settings ------------
-% Target medians inherited from the baseline Weibull setting
-mA_target = weibull_median(alphaW_base, betaA_base);
-mN_target = weibull_median(alphaW_base, betaN_base);
+    # Recovery support length
+    max_tau_rec = bR * (np.log(1 / epsTail)) ** (1 / aR)
+    L_R = int(np.ceil(min(Tmax, max_tau_rec) / dt)) + 1
+    tauR = np.arange(L_R, dtype=float) * dt
+    Psi_rec = np.exp(- (tauR / bR) ** aR)
 
-families = struct([]);
+    # ---------------- 2. PM3 settings (paper-consistent) -----------
+    PM3 = {
+        "name": "PM3",
+        "uAA": 0.10,
+        "uNA": 0.05,
+        "uNN": 0.01,
+        "c": 0.01,
+    }
 
-% (1) Weibull
-families(1).name        = 'Weibull';
-families(1).shape       = 0.8;
-families(1).betaA       = median_to_beta('weibull',     families(1).shape, mA_target);
-families(1).betaN       = median_to_beta('weibull',     families(1).shape, mN_target);
-families(1).title_str   = sprintf('Weibull (\\alpha=%.1f)', families(1).shape);
-families(1).family_key  = 'weibull';
+    # ---------------- 3. Median-matched family settings ------------
+    # Target medians inherited from the baseline Weibull setting
+    mA_target = weibull_median(alphaW_base, betaA_base)
+    mN_target = weibull_median(alphaW_base, betaN_base)
 
-% (2) Log-logistic
-families(2).name        = 'Log-logistic';
-families(2).shape       = 2.0;
-families(2).betaA       = median_to_beta('loglogistic', families(2).shape, mA_target);
-families(2).betaN       = median_to_beta('loglogistic', families(2).shape, mN_target);
-families(2).title_str   = sprintf('Log-logistic (\\alpha=%.1f)', families(2).shape);
-families(2).family_key  = 'loglogistic';
+    families = []
 
-% (3) Lomax
-families(3).name        = 'Lomax';
-families(3).shape       = 2.0;
-families(3).betaA       = median_to_beta('lomax',       families(3).shape, mA_target);
-families(3).betaN       = median_to_beta('lomax',       families(3).shape, mN_target);
-families(3).title_str   = sprintf('Lomax (\\alpha=%.1f)', families(3).shape);
-families(3).family_key  = 'lomax';
+    # (1) Weibull
+    families.append({
+        "name": "Weibull",
+        "shape": 0.8,
+        "betaA": median_to_beta("weibull", 0.8, mA_target),
+        "betaN": median_to_beta("weibull", 0.8, mN_target),
+        "title_str": r"Weibull ($\alpha$=0.8)",
+        "family_key": "weibull",
+    })
 
-numFam = numel(families);
+    # (2) Log-logistic
+    families.append({
+        "name": "Log-logistic",
+        "shape": 2.0,
+        "betaA": median_to_beta("loglogistic", 2.0, mA_target),
+        "betaN": median_to_beta("loglogistic", 2.0, mN_target),
+        "title_str": r"Log-logistic ($\alpha$=2.0)",
+        "family_key": "loglogistic",
+    })
 
-%% ---------------- 4. Solve x_DFE for PM3 -----------------------
-xDFE = solve_x_DFE(k_avg, PM3.uAA, PM3.uNA, PM3.uNN, PM3.c);
+    # (3) Lomax
+    families.append({
+        "name": "Lomax",
+        "shape": 2.0,
+        "betaA": median_to_beta("lomax", 2.0, mA_target),
+        "betaN": median_to_beta("lomax", 2.0, mN_target),
+        "title_str": r"Lomax ($\alpha$=2.0)",
+        "family_key": "lomax",
+    })
 
-%% ---------------- 5. Precompute family-specific kernels --------
-[K1, Z1] = meshgrid(kappa1_vec, zeta1_vec);
+    numFam = len(families)
 
-D_maps = zeros(numel(zeta1_vec), numel(kappa1_vec), numFam);
-baseline_D = zeros(numFam,1);
-zero_contour_exists = false(numFam,1);
-LambdaTildeA = zeros(numFam,1);
-LambdaTildeN = zeros(numFam,1);
+    # ---------------- 4. Solve x_DFE for PM3 -----------------------
+    xDFE = solve_x_DFE(k_avg, PM3["uAA"], PM3["uNA"], PM3["uNN"], PM3["c"])
 
-for f = 1:numFam
-    fam = families(f);
+    # ---------------- 5. Precompute family-specific kernels --------
+    K1, Z1 = np.meshgrid(kappa1_vec, zeta1_vec)
 
-    max_tau_att = estimate_tau_max(fam.family_key, fam.shape, max(fam.betaA, fam.betaN), epsTail, Tmax);
-    L_I = ceil(min(Tmax, max_tau_att) / dt) + 1;
+    D_maps = np.zeros((len(zeta1_vec), len(kappa1_vec), numFam), dtype=float)
+    baseline_D = np.zeros(numFam, dtype=float)
+    zero_contour_exists = np.zeros(numFam, dtype=bool)
+    LambdaTildeA = np.zeros(numFam, dtype=float)
+    LambdaTildeN = np.zeros(numFam, dtype=float)
 
-    etaA = renewal_attempt_kernel_rate_family(L_I, dt, fam.family_key, fam.shape, fam.betaA);
-    etaN = renewal_attempt_kernel_rate_family(L_I, dt, fam.family_key, fam.shape, fam.betaN);
+    for f in range(numFam):
+        fam = families[f]
 
-    LR_use = min(L_I, L_R);
-    LambdaTildeA(f) = sum(etaA(1:LR_use) .* Psi_rec(1:LR_use)) * dt;
-    LambdaTildeN(f) = sum(etaN(1:LR_use) .* Psi_rec(1:LR_use)) * dt;
+        max_tau_att = estimate_tau_max(
+            fam["family_key"],
+            fam["shape"],
+            max(fam["betaA"], fam["betaN"]),
+            epsTail,
+            Tmax,
+        )
+        L_I = int(np.ceil(min(Tmax, max_tau_att) / dt)) + 1
 
-    zeta_mix   = xDFE .* Z1 + (1 - xDFE) .* zeta0;
-    Lambda_mix = xDFE .* (K1 .* LambdaTildeA(f)) + (1 - xDFE) .* (kappa0 .* LambdaTildeN(f));
+        etaA = renewal_attempt_kernel_rate_family(
+            L_I, dt, fam["family_key"], fam["shape"], fam["betaA"]
+        )
+        etaN = renewal_attempt_kernel_rate_family(
+            L_I, dt, fam["family_key"], fam["shape"], fam["betaN"]
+        )
 
-    Dth = zeta_mix .* Lambda_mix .* k_avg - 1;
-    D_maps(:,:,f) = Dth;
+        LR_use = min(L_I, L_R)
+        LambdaTildeA[f] = np.sum(etaA[:LR_use] * Psi_rec[:LR_use]) * dt
+        LambdaTildeN[f] = np.sum(etaN[:LR_use] * Psi_rec[:LR_use]) * dt
 
-    baseline_D(f) = (xDFE*baseline_zeta1 + (1-xDFE)*zeta0) * ...
-                    (xDFE*(baseline_kappa1*LambdaTildeA(f)) + (1-xDFE)*(kappa0*LambdaTildeN(f))) * ...
-                    k_avg - 1;
+        zeta_mix = xDFE * Z1 + (1 - xDFE) * zeta0
+        Lambda_mix = xDFE * (K1 * LambdaTildeA[f]) + (1 - xDFE) * (kappa0 * LambdaTildeN[f])
 
-    zero_contour_exists(f) = (min(Dth(:)) <= 0) && (max(Dth(:)) >= 0);
-end
+        Dth = zeta_mix * Lambda_mix * k_avg - 1
+        D_maps[:, :, f] = Dth
 
-%% ---------------- 6. Shared color settings ---------------------
-global_min = min(D_maps(:));
-global_max = max(D_maps(:));
-shared_cmin = floor(global_min);
-shared_cmax = ceil(global_max);
-if shared_cmin == shared_cmax
-    shared_cmax = shared_cmax + 1;
-end
-shared_ticks = shared_cmin:1:shared_cmax;
-shared_cmap = graywhitered_zeroanchored(256, shared_cmin, shared_cmax);
+        baseline_D[f] = (
+            (xDFE * baseline_zeta1 + (1 - xDFE) * zeta0)
+            * (xDFE * (baseline_kappa1 * LambdaTildeA[f]) + (1 - xDFE) * (kappa0 * LambdaTildeN[f]))
+            * k_avg
+            - 1
+        )
 
-%% ---------------- 7. Plotting ----------------------------------
-fig = figure('Color','w','Position',[80 80 1550 470]);
-ax = gobjects(numFam,1);
+        zero_contour_exists[f] = (np.min(Dth) <= 0) and (np.max(Dth) >= 0)
 
-sgtitle(['PM3: threshold-distance heatmaps in the (\kappa_1,\zeta_1) plane ', ...
-         'under median-matched transmission-attempt waiting-time families'], ...
-        'FontWeight', 'bold', 'FontSize', 16, 'Interpreter', 'tex');
+    # ---------------- 6. Shared color settings ---------------------
+    global_min = float(np.min(D_maps))
+    global_max = float(np.max(D_maps))
+    shared_cmin = int(np.floor(global_min))
+    shared_cmax = int(np.ceil(global_max))
+    if shared_cmin == shared_cmax:
+        shared_cmax += 1
 
-for f = 1:numFam
-    ax(f) = subplot(1,3,f);
-    Dth = D_maps(:,:,f);
+    shared_ticks = np.arange(shared_cmin, shared_cmax + 1, 1)
+    shared_cmap = ListedColormap(
+        graywhitered_zeroanchored(256, shared_cmin, shared_cmax)
+    )
 
-    imagesc(kappa1_vec, zeta1_vec, Dth);
-    set(gca, 'YDir', 'normal');
-    hold on;
-    caxis([shared_cmin, shared_cmax]);
-    colormap(gca, shared_cmap);
+    # ---------------- 7. Plotting ----------------------------------
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.7), facecolor="white")
+    fig.subplots_adjust(left=0.06, right=0.88, top=0.83, bottom=0.15, wspace=0.28)
 
-    valid_fixed_levels = fixed_levels(fixed_levels > min(Dth(:)) & fixed_levels < max(Dth(:)));
-    if ~isempty(valid_fixed_levels)
-        [Cfix, hfix] = contour(kappa1_vec, zeta1_vec, Dth, valid_fixed_levels, ...
-                               'k--', 'LineWidth', 1.2);
-        clabel(Cfix, hfix, ...
-               'Color', 'k', ...
-               'FontSize', 9, ...
-               'BackgroundColor', 'w', ...
-               'Margin', 2, ...
-               'LabelSpacing', 350, ...
-               'Interpreter', 'tex');
-    end
+    fig.suptitle(
+        r"PM3: threshold-distance heatmaps in the ($\kappa_1,\zeta_1$) plane "
+        r"under median-matched transmission-attempt waiting-time families",
+        fontsize=16,
+        fontweight="bold",
+    )
 
-    if zero_contour_exists(f)
-        contour(kappa1_vec, zeta1_vec, Dth, [0 0], 'k-', 'LineWidth', 2.0);
-        txt_head = 'D_{th}=0 contour shown';
-    else
-        txt_head = 'No D_{th}=0 contour in scanned range';
-    end
+    last_im = None
 
-    plot(baseline_kappa1, baseline_zeta1, 'p', 'MarkerSize', 10, ...
-         'MarkerFaceColor', [1 0.9 0], 'MarkerEdgeColor', 'k', 'LineWidth', 0.8);
+    for f, ax in enumerate(axes):
+        Dth = D_maps[:, :, f]
 
-    annotation_lines = { ...
-        txt_head, ...
-        sprintf('x_{DFE}=%.4f', xDFE), ...
-        sprintf('\\beta_{A}=%.4f, \\beta_{N}=%.4f', families(f).betaA, families(f).betaN), ...
-        sprintf('min =%.3f, max =%.3f', min(Dth(:)), max(Dth(:))) ...
-    };
-    text(0.04, 0.95, annotation_lines, 'Units', 'normalized', ...
-         'VerticalAlignment', 'top', 'HorizontalAlignment', 'left', ...
-         'FontSize', 10, 'BackgroundColor', [1 1 1], 'Margin', 5, ...
-         'Interpreter', 'tex');
+        im = ax.imshow(
+            Dth,
+            extent=[kappa1_vec[0], kappa1_vec[-1], zeta1_vec[0], zeta1_vec[-1]],
+            origin="lower",
+            aspect="auto",
+            cmap=shared_cmap,
+            vmin=shared_cmin,
+            vmax=shared_cmax,
+        )
+        last_im = im
 
-    text(baseline_kappa1 + 0.03, baseline_zeta1 + 0.03, ...
-         { 'baseline', sprintf('D_{th}=%.3f', baseline_D(f)) }, ...
-         'FontSize', 10, 'BackgroundColor', [1 1 1], 'Margin', 3, ...
-         'Interpreter', 'tex');
+        valid_fixed_levels = fixed_levels[
+            (fixed_levels > np.min(Dth)) & (fixed_levels < np.max(Dth))
+        ]
 
-    title(families(f).title_str, 'FontWeight', 'normal', 'FontSize', 14, 'Interpreter', 'tex');
-    xlabel('\kappa_1', 'Interpreter', 'tex');
-    ylabel('\zeta_1', 'Interpreter', 'tex');
-    set(gca, 'TickLabelInterpreter', 'tex');
-    grid on;
-    box on;
-end
+        if valid_fixed_levels.size > 0:
+            cfix = ax.contour(
+                K1,
+                Z1,
+                Dth,
+                levels=valid_fixed_levels,
+                colors="k",
+                linestyles="--",
+                linewidths=1.2,
+            )
+            texts = ax.clabel(cfix, inline=True, fmt="%g", fontsize=9)
+            for txt in texts:
+                txt.set_bbox(dict(facecolor="white", edgecolor="none", pad=1.5))
 
-% Compatible colorbar placement for different MATLAB versions
-cb = colorbar;
-try
-    cb.Position = [0.92 0.16 0.015 0.68];
-catch
-end
-cb.Ticks = shared_ticks;
-cb.FontSize = 11;
-ylabel(cb, 'D_{th}=\zeta(x_{DFE})\Lambda(x_{DFE}\mid\kappa_1)\langle k\rangle-1', ...
-       'Interpreter', 'tex', 'FontSize', 13);
+        if zero_contour_exists[f]:
+            ax.contour(
+                K1,
+                Z1,
+                Dth,
+                levels=[0],
+                colors="k",
+                linewidths=2.0,
+            )
+            txt_head = r"$D_{th}=0$ contour shown"
+        else:
+            txt_head = r"No $D_{th}=0$ contour in scanned range"
 
-%% ---------------- 8. Save outputs ------------------------------
-outdir = '四月实验结果图';
-if ~exist(outdir, 'dir')
-    mkdir(outdir);
-end
+        ax.plot(
+            baseline_kappa1,
+            baseline_zeta1,
+            marker="p",
+            markersize=10,
+            markerfacecolor=(1.0, 0.9, 0.0),
+            markeredgecolor="k",
+            markeredgewidth=0.8,
+            linestyle="None",
+        )
 
-saveas(fig, fullfile(outdir, 'diff_distfamily_threshold_heatmaps_PM3.fig'));
-try
-    exportgraphics(fig, fullfile(outdir, 'diff_distfamily_threshold_heatmaps_PM3.jpg'), 'Resolution', 300);
-catch
-    saveas(fig, fullfile(outdir, 'diff_distfamily_threshold_heatmaps_PM3.jpg'));
-end
+        annotation_lines = "\n".join([
+            txt_head,
+            rf"$x_{{DFE}}={xDFE:.4f}$",
+            rf"$\beta_A={families[f]['betaA']:.4f},\ \beta_N={families[f]['betaN']:.4f}$",
+            rf"min ={np.min(Dth):.3f}, max ={np.max(Dth):.3f}",
+        ])
+        ax.text(
+            0.04,
+            0.95,
+            annotation_lines,
+            transform=ax.transAxes,
+            va="top",
+            ha="left",
+            fontsize=10,
+            bbox=dict(facecolor="white", edgecolor="none", pad=5),
+        )
 
-%% ---------------- 9. Workspace results -------------------------
-threshold_PM3_distfamily_results = struct();
-threshold_PM3_distfamily_results.dt = dt;
-threshold_PM3_distfamily_results.Tmax = Tmax;
-threshold_PM3_distfamily_results.k_avg = k_avg;
-threshold_PM3_distfamily_results.aR = aR;
-threshold_PM3_distfamily_results.bR = bR;
-threshold_PM3_distfamily_results.xDFE = xDFE;
-threshold_PM3_distfamily_results.PM3 = PM3;
-threshold_PM3_distfamily_results.kappa0 = kappa0;
-threshold_PM3_distfamily_results.zeta0 = zeta0;
-threshold_PM3_distfamily_results.kappa1_vec = kappa1_vec;
-threshold_PM3_distfamily_results.zeta1_vec = zeta1_vec;
-threshold_PM3_distfamily_results.families = families;
-threshold_PM3_distfamily_results.LambdaTildeA = LambdaTildeA;
-threshold_PM3_distfamily_results.LambdaTildeN = LambdaTildeN;
-threshold_PM3_distfamily_results.D_maps = D_maps;
-threshold_PM3_distfamily_results.baseline_point = [baseline_kappa1, baseline_zeta1];
-threshold_PM3_distfamily_results.baseline_D = baseline_D;
-threshold_PM3_distfamily_results.fixed_levels = fixed_levels;
-threshold_PM3_distfamily_results.shared_cmin = shared_cmin;
-threshold_PM3_distfamily_results.shared_cmax = shared_cmax;
-threshold_PM3_distfamily_results.shared_ticks = shared_ticks;
+        baseline_text = "\n".join([
+            "baseline",
+            rf"$D_{{th}}={baseline_D[f]:.3f}$",
+        ])
+        ax.text(
+            baseline_kappa1 + 0.03,
+            baseline_zeta1 + 0.03,
+            baseline_text,
+            fontsize=10,
+            bbox=dict(facecolor="white", edgecolor="none", pad=3),
+            ha="left",
+            va="bottom",
+        )
 
-disp('Done. Figures saved:');
-disp('  四月实验结果图/diff_distfamily_threshold_heatmaps_PM3.fig');
-disp('  四月实验结果图/diff_distfamily_threshold_heatmaps_PM3.jpg');
+        ax.set_title(families[f]["title_str"], fontsize=14, fontweight="normal")
+        ax.set_xlabel(r"$\kappa_1$", fontsize=12)
+        ax.set_ylabel(r"$\zeta_1$", fontsize=12)
+        ax.set_xlim(kappa1_vec[0], kappa1_vec[-1])
+        ax.set_ylim(zeta1_vec[0], zeta1_vec[-1])
+        ax.grid(True, alpha=0.35)
+        ax.set_axisbelow(True)
 
-%% ==================== Local functions ==========================
-function x = solve_x_DFE(k_avg, uAA, uNA, uNN, c)
-    Gamma0 = (uNA - c) - uNN;
-    Gamma1 = (uAA - uNA + c) - (uNA - uNN);
-    fun = @(x) log(x./(1-x)) - k_avg .* (Gamma0 + Gamma1 .* x);
+    # Shared colorbar
+    cax = fig.add_axes([0.91, 0.16, 0.015, 0.68])
+    cb = fig.colorbar(last_im, cax=cax, ticks=shared_ticks)
+    cb.ax.tick_params(labelsize=11)
+    cb.set_label(
+        r"$D_{th}=\zeta(x_{DFE})\Lambda(x_{DFE}\mid\kappa_1)\langle k\rangle-1$",
+        fontsize=13,
+    )
 
-    lo = 1e-8;
-    hi = 1 - 1e-8;
-    flo = fun(lo);
-    fhi = fun(hi);
+    # ---------------- 8. Save outputs ------------------------------
+    outdir = Path("四月实验结果图")
+    outdir.mkdir(parents=True, exist_ok=True)
 
-    if sign(flo) ~= sign(fhi)
-        x = fzero(fun, [lo, hi]);
-        x = min(max(x, lo), hi);
-        return;
-    end
+    base_name = "diff_distfamily_threshold_heatmaps_PM3"
+    png_path = outdir / f"{base_name}.png"
+    jpg_path = outdir / f"{base_name}.jpg"
+    pkl_path = outdir / f"{base_name}.pkl"
 
-    obj = @(x) abs(fun(x));
-    x = fminbnd(obj, lo, hi);
-    x = min(max(x, lo), hi);
-end
+    fig.savefig(png_path, dpi=300, bbox_inches="tight")
+    fig.savefig(jpg_path, dpi=300, bbox_inches="tight")
 
-function med = weibull_median(alpha, beta)
-    med = beta * (log(2))^(1/alpha);
-end
+    # Optional: approximate Python-side replacement for MATLAB .fig
+    with open(pkl_path, "wb") as f:
+        pickle.dump(fig, f)
 
-function beta = median_to_beta(family_key, shape, med)
-    switch lower(family_key)
-        case 'weibull'
-            beta = med / (log(2))^(1/shape);
-        case 'loglogistic'
-            beta = med;
-        case 'lomax'
-            beta = med / (2^(1/shape) - 1);
-        otherwise
-            error('Unknown family: %s', family_key);
-    end
-end
+    # ---------------- 9. Workspace results -------------------------
+    threshold_PM3_distfamily_results = {
+        "dt": dt,
+        "Tmax": Tmax,
+        "k_avg": k_avg,
+        "aR": aR,
+        "bR": bR,
+        "xDFE": xDFE,
+        "PM3": PM3,
+        "kappa0": kappa0,
+        "zeta0": zeta0,
+        "kappa1_vec": kappa1_vec,
+        "zeta1_vec": zeta1_vec,
+        "families": families,
+        "LambdaTildeA": LambdaTildeA,
+        "LambdaTildeN": LambdaTildeN,
+        "D_maps": D_maps,
+        "baseline_point": np.array([baseline_kappa1, baseline_zeta1], dtype=float),
+        "baseline_D": baseline_D,
+        "fixed_levels": fixed_levels,
+        "shared_cmin": shared_cmin,
+        "shared_cmax": shared_cmax,
+        "shared_ticks": shared_ticks,
+        "fig": fig,
+        "png_path": png_path,
+        "jpg_path": jpg_path,
+        "pkl_path": pkl_path,
+    }
 
-function tau_max = estimate_tau_max(family_key, shape, beta, epsTail, Tmax)
-    switch lower(family_key)
-        case 'weibull'
-            tau_max = beta * (log(1/epsTail))^(1/shape);
-        case 'loglogistic'
-            tau_max = beta * ((1/epsTail - 1))^(1/shape);
-        case 'lomax'
-            tau_max = beta * (epsTail^(-1/shape) - 1);
-        otherwise
-            error('Unknown family: %s', family_key);
-    end
-    tau_max = min(tau_max, Tmax);
-end
+    print("Done. Figures saved:")
+    print(f"  {png_path}")
+    print(f"  {jpg_path}")
+    print(f"  {pkl_path}  (Python pickle, optional replacement for MATLAB .fig)")
 
-function eta_rate = renewal_attempt_kernel_rate_family(L, dt, family_key, shape, beta)
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
+    return threshold_PM3_distfamily_results
 
-    surv0 = survival_family(tau0, family_key, shape, beta);
-    surv1 = survival_family(tau1, family_key, shape, beta);
-    q_mass = max(surv0 - surv1, 0);
 
-    eta_mass = zeros(L,1);
-    eta_mass(1) = q_mass(1);
-    for n = 2:L
-        conv_sum = 0;
-        for m = 1:n-1
-            conv_sum = conv_sum + eta_mass(m) * q_mass(n-m);
-        end
-        eta_mass(n) = q_mass(n) + conv_sum;
-    end
+# ==================== Local functions ==========================
 
-    eta_rate = eta_mass / dt;
-end
+def solve_x_DFE(k_avg, uAA, uNA, uNN, c):
+    Gamma0 = (uNA - c) - uNN
+    Gamma1 = (uAA - uNA + c) - (uNA - uNN)
 
-function S = survival_family(tau, family_key, shape, beta)
-    switch lower(family_key)
-        case 'weibull'
-            S = exp(- (tau./beta).^shape );
-        case 'loglogistic'
-            S = 1 ./ (1 + (tau./beta).^shape);
-        case 'lomax'
-            S = (1 + tau./beta).^(-shape);
-        otherwise
-            error('Unknown family: %s', family_key);
-    end
-end
+    def fun(x):
+        return np.log(x / (1 - x)) - k_avg * (Gamma0 + Gamma1 * x)
 
-function cmap = graywhitered_zeroanchored(m, vmin, vmax)
-    if nargin < 1, m = 256; end
+    lo = 1e-8
+    hi = 1 - 1e-8
+    flo = fun(lo)
+    fhi = fun(hi)
 
-    if vmax <= 0
-        cmap = graywhite_local(m);
-        return;
-    elseif vmin >= 0
-        cmap = whitered_local(m);
-        return;
-    end
+    if np.sign(flo) != np.sign(fhi):
+        sol = root_scalar(fun, bracket=[lo, hi], method="brentq")
+        x = sol.root
+    else:
+        obj = lambda x_: abs(fun(x_))
+        res = minimize_scalar(obj, bounds=(lo, hi), method="bounded")
+        x = res.x
 
-    frac_zero = abs(vmin) / (vmax - vmin);
-    nneg = max(2, round(m * frac_zero));
-    npos = max(2, m - nneg + 1);
+    return float(np.clip(x, lo, hi))
 
-    gray_part = [linspace(0.72,1,nneg)', linspace(0.72,1,nneg)', linspace(0.72,1,nneg)'];
-    red_part  = [ones(npos,1), linspace(1,0,npos)', linspace(1,0,npos)'];
-    cmap = [gray_part; red_part(2:end,:)];
 
-    if size(cmap,1) > m
-        cmap = cmap(1:m,:);
-    elseif size(cmap,1) < m
-        cmap = [cmap; repmat(cmap(end,:), m-size(cmap,1), 1)];
-    end
-end
+def weibull_median(alpha, beta):
+    return beta * (np.log(2)) ** (1 / alpha)
 
-function cmap = whitered_local(m)
-    if nargin < 1, m = 256; end
-    cmap = [ones(m,1), linspace(1,0,m)', linspace(1,0,m)'];
-end
 
-function cmap = graywhite_local(m)
-    if nargin < 1, m = 256; end
-    cmap = [linspace(0.72,1,m)', linspace(0.72,1,m)', linspace(0.72,1,m)'];
-end
+def median_to_beta(family_key, shape, med):
+    key = family_key.lower()
+    if key == "weibull":
+        beta = med / (np.log(2)) ** (1 / shape)
+    elif key == "loglogistic":
+        beta = med
+    elif key == "lomax":
+        beta = med / (2 ** (1 / shape) - 1)
+    else:
+        raise ValueError(f"Unknown family: {family_key}")
+    return float(beta)
+
+
+def estimate_tau_max(family_key, shape, beta, epsTail, Tmax):
+    key = family_key.lower()
+    if key == "weibull":
+        tau_max = beta * (np.log(1 / epsTail)) ** (1 / shape)
+    elif key == "loglogistic":
+        tau_max = beta * ((1 / epsTail - 1) ** (1 / shape))
+    elif key == "lomax":
+        tau_max = beta * (epsTail ** (-1 / shape) - 1)
+    else:
+        raise ValueError(f"Unknown family: {family_key}")
+
+    return float(min(tau_max, Tmax))
+
+
+def renewal_attempt_kernel_rate_family(L, dt, family_key, shape, beta):
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+
+    surv0 = survival_family(tau0, family_key, shape, beta)
+    surv1 = survival_family(tau1, family_key, shape, beta)
+    q_mass = np.maximum(surv0 - surv1, 0.0)
+
+    eta_mass = np.zeros(L, dtype=float)
+    eta_mass[0] = q_mass[0]
+
+    for n in range(1, L):
+        conv_sum = np.dot(eta_mass[:n], q_mass[n - 1::-1])
+        eta_mass[n] = q_mass[n] + conv_sum
+
+    eta_rate = eta_mass / dt
+    return eta_rate
+
+
+def survival_family(tau, family_key, shape, beta):
+    key = family_key.lower()
+    tau = np.asarray(tau, dtype=float)
+
+    if key == "weibull":
+        S = np.exp(- (tau / beta) ** shape)
+    elif key == "loglogistic":
+        S = 1.0 / (1.0 + (tau / beta) ** shape)
+    elif key == "lomax":
+        S = (1.0 + tau / beta) ** (-shape)
+    else:
+        raise ValueError(f"Unknown family: {family_key}")
+
+    return S
+
+
+def graywhitered_zeroanchored(m=256, vmin=-1, vmax=1):
+    if vmax <= 0:
+        return graywhite_local(m)
+    if vmin >= 0:
+        return whitered_local(m)
+
+    frac_zero = abs(vmin) / (vmax - vmin)
+    nneg = max(2, int(round(m * frac_zero)))
+    npos = max(2, m - nneg + 1)
+
+    gray_vals = np.linspace(0.72, 1.0, nneg)
+    gray_part = np.column_stack([gray_vals, gray_vals, gray_vals])
+
+    rg = np.linspace(1.0, 0.0, npos)
+    red_part = np.column_stack([np.ones(npos), rg, rg])
+
+    cmap = np.vstack([gray_part, red_part[1:]])
+
+    if cmap.shape[0] > m:
+        cmap = cmap[:m, :]
+    elif cmap.shape[0] < m:
+        pad = np.repeat(cmap[-1:, :], m - cmap.shape[0], axis=0)
+        cmap = np.vstack([cmap, pad])
+
+    return cmap
+
+
+def whitered_local(m=256):
+    rg = np.linspace(1.0, 0.0, m)
+    return np.column_stack([np.ones(m), rg, rg])
+
+
+def graywhite_local(m=256):
+    g = np.linspace(0.72, 1.0, m)
+    return np.column_stack([g, g, g])
+
+
+if __name__ == "__main__":
+    results = diff_distfamily_threshold_heatmaps_PM3()
+    plt.show()
+```
