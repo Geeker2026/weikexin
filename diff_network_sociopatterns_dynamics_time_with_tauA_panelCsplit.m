@@ -1,1041 +1,1007 @@
-function out = diff_network_sociopatterns_dynamics_time_with_tauA_panelCsplit(data_file)
-% ============================================================
-% GSRT-nSIS on different topologies (theory only)
-% SocioPatterns 2012 high school static aggregation
-% vs matched ER / BA / WS
-%
-% 输出：
-%   左图  rho(t)
-%   中图  x(t)
-%   右图  同时统计四类网络的 tau_ss 和 tau_A
-%
-%   tau_A 定义为：
-%   tau_A = inf { t : x(t) >= x(0) + 0.5 * [x* - x(0)] }
-%
-% 底层动力学逻辑对齐 theory代码.txt（PM1 + Weibull）
-% 并行计算：parfor
-% 自动保存：fig / jpg 到 “四月实验结果图”
-%
-% 用法：
-%   out = diff_network_sociopatterns_dynamics_time_with_tauA();
-%   out = diff_network_sociopatterns_dynamics_time_with_tauA('thiers_2012.csv');
-% ============================================================
-    clc; clear; close all;
+import math
+from pathlib import Path
+
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy import sparse
+
+
+def diff_network_sociopatterns_dynamics_time_with_tauA_panelCsplit(data_file=None):
+   
+    if data_file is None or data_file == "":
+        data_file = "thiers_2012.csv"
+
+   
+    params = {}
+
     
-    if nargin < 1 || isempty(data_file)
-        data_file = 'thiers_2012.csv';
-    end
-
-    %% ---------------- 1) 参数 ----------------
-    params = struct();
-
-    % 时间
-    params.dt   = 0.01;
-    params.Tmax = 20;
-    params.nSteps = ceil(params.Tmax / params.dt);
-    params.t_series = (0:params.nSteps)' * params.dt;
-    params.Tn = numel(params.t_series);
-    params.steady_frac = 0.20;
-
-    % 恢复核：Weibull
-    params.aR = 2.0;
-    params.bR = 0.5;
-
-    % 传播尝试核：Weibull（PM1 + Weibull）
-    params.aI = 0.8;
-    params.betaA  = 1.2;
-    params.betaN  = 1.0;
-
-    % 三重调制
-    params.kappaA = 0.5;
-    params.kappaN = 1.0;
-    params.chiA   = 0.4;
-    params.chiN   = 1.0;
-    params.gamma_mem = 1.0;
-
-    % 行为更新
-    params.behavior_dt = 1.0;
-
-    % 初值
-    params.init_rho = 0.05;
-    params.init_p   = 0.05;
-
-    % PM1 payoff
-    params.payoff = struct('name','PM1', 'uAA',0.01, 'uNA',0.05, 'uNN',0.10, 'c',0.02);
-
-    % 理论离散与截断
-    params.epsTail = 1e-8;
-
-    % 实验设计
-    params.num_syn_networks   = 10;
-    params.num_theory_reps_syn  = 10;
-    params.num_theory_reps_real = 100;
-    params.base_seed = 20260418;
-
-    % WS 参数
-    params.p_rewire_WS = 0.10;
-
-    % tau_ss 判定参数
-    params.ss_abs_tol_rho = 1e-3;
-    params.ss_abs_tol_x   = 1e-3;
-    params.ss_rel_tol     = 0.005;
-    params.ss_window_time = 1.0;
-
-    % tau_A 判定参数
-    params.tauA_frac = 0.50;
-    params.tauA_tol  = 1e-10;
-
-    % 保存
-    params.save_dir  = '四月实验结果图';
-    params.save_name = 'diff_network_sociopatterns_dynamics_time_tauA_panelCsplit';
-
-    % 局部放大图参数
-    params.zoom_window_time = 5.0;
-    params.inset_pad_frac_rho = 0.12;
-    params.inset_pad_frac_x   = 0.12;
-    params.inset_min_span_rho = 0.012;
-    params.inset_min_span_x   = 0.010;
-
-    fprintf('============================================================\n');
-    fprintf('GSRT-nSIS on matched ER / BA / WS / SocioPatterns\n');
-    fprintf('Theory-only dynamics | bottom solver aligned to theory代码.txt\n');
-    fprintf('Data file: %s\n', data_file);
-    fprintf('============================================================\n');
-
-    %% ---------------- 2) 读取 SocioPatterns，聚合静态二值网络 ----------------
-    socio = read_sociopatterns_static_binary(data_file);
-    As = socio.A;
-    Ns = socio.N;
-    Es = socio.E;
-    k_avg_s = socio.k_avg;
-
-    fprintf('SocioPatterns static aggregation finished.\n');
-    fprintf('  N_s    = %d\n', Ns);
-    fprintf('  E_s    = %d\n', Es);
-    fprintf('  <k>_s  = %.6f\n', k_avg_s);
-    fprintf('  raw IDs= %d\n', numel(socio.unique_ids));
-    fprintf('  time   = [%g, %g]\n', socio.t_min, socio.t_max);
-
-    %% ---------------- 3) 构造匹配 ER / BA / WS ----------------
-    syn_nets = struct('name',{},'A',{},'N',{},'E',{},'k_avg',{});
-    ctr = 0;
-
-    for net_type_idx = 1:3
-        for r = 1:params.num_syn_networks
-            seed_here = params.base_seed + 1000 * net_type_idx + r;
-            switch net_type_idx
-                case 1
-                    A = ER_exact_edges(Ns, Es, seed_here);
-                    net_name = 'ER';
-
-                case 2
-                    rng(seed_here);
-                    m_BA = choose_m_BA(Ns, Es);
-                    A = BA_network(Ns, m_BA, seed_here + 7);
-                    A = adjust_edge_count(A, Es, seed_here + 11);
-                    net_name = 'BA';
-
-                case 3
-                    rng(seed_here);
-                    K_WS = choose_K_WS(Ns, Es);
-                    A = WS_network(Ns, K_WS, params.p_rewire_WS, seed_here + 19);
-                    A = adjust_edge_count(A, Es, seed_here + 22);
-                    net_name = 'WS';
-            end
-
-            ctr = ctr + 1;
-            syn_nets(ctr).name  = net_name;
-            syn_nets(ctr).A     = A;
-            syn_nets(ctr).N     = size(A,1);
-            syn_nets(ctr).E     = nnz(triu(A,1));
-            syn_nets(ctr).k_avg = full(mean(sum(A,2)));
-        end
-    end
-
-    fprintf('Synthetic matched networks prepared.\n');
-    fprintf('  ER reps = %d, BA reps = %d, WS reps = %d\n', ...
-        params.num_syn_networks, params.num_syn_networks, params.num_syn_networks);
-    fprintf('  BA uses m = %d (before edge-count adjustment)\n', choose_m_BA(Ns, Es));
-    fprintf('  WS uses K = %d, p_rewire = %.2f (before edge-count adjustment)\n', ...
-        choose_K_WS(Ns, Es), params.p_rewire_WS);
-
-    %% ---------------- 4) 预计算理论核 ----------------
-    theory_cache = prepare_theory_cache(params);
-
-    %% ---------------- 5) 任务列表 ----------------
-    family_names = {'ER','BA','WS','SocioPatterns'};
-    family_code = containers.Map(family_names, 1:4);
-
-    task_family = [];
-    task_seed   = [];
-    task_A      = {};
-
-    % synthetic families
-    for fam_idx = 1:3
-        fam_name = family_names{fam_idx};
-        net_idx = find(strcmp({syn_nets.name}, fam_name));
-        for ii = 1:numel(net_idx)
-            A = syn_nets(net_idx(ii)).A;
-            for rep = 1:params.num_theory_reps_syn
-                seed_run = params.base_seed + fam_idx * 100000 + ii * 1000 + rep;
-                task_family(end+1,1) = family_code(fam_name); %#ok<AGROW>
-                task_seed(end+1,1)   = seed_run; %#ok<AGROW>
-                task_A{end+1,1}      = A; %#ok<AGROW>
-            end
-        end
-    end
-
-    % SocioPatterns family
-    for rep = 1:params.num_theory_reps_real
-        seed_run = params.base_seed + 999000 + rep;
-        task_family(end+1,1) = family_code('SocioPatterns'); %#ok<AGROW>
-        task_seed(end+1,1)   = seed_run; %#ok<AGROW>
-        task_A{end+1,1}      = As; %#ok<AGROW>
-    end
-
-    nTasks = numel(task_seed);
-    rho_paths = zeros(nTasks, params.Tn);
-    x_paths   = zeros(nTasks, params.Tn);
-    rho_task_ss = zeros(nTasks,1);
-    x_task_ss   = zeros(nTasks,1);
-    tau_task_ss = nan(nTasks,1);
-    tau_task_A  = nan(nTasks,1);
-
-    %% ---------------- 6) 并行运行 theory trajectories ----------------
-    try
-        poolobj = gcp('nocreate');
-        if isempty(poolobj)
-            parpool;
-        end
-    catch ME
-        warning('Parallel pool was not started automatically: %s', ME.message);
-    end
-
-    fprintf('Running %d theory tasks with parfor ...\n', nTasks);
-    parfor tt = 1:nTasks
-        A = task_A{tt};
-        seed_run = task_seed(tt);
-        [rho_run, x_run, rho_ss, x_ss, tau_ss, tau_A] = ...
-            run_one_gsrt_nsis_theory_on_fixed_graph(A, params, theory_cache, seed_run);
-
-        rho_paths(tt,:) = rho_run(:).';
-        x_paths(tt,:)   = x_run(:).';
-        rho_task_ss(tt) = rho_ss;
-        x_task_ss(tt)   = x_ss;
-        tau_task_ss(tt) = tau_ss;
-        tau_task_A(tt)  = tau_A;
-    end
-
-    %% ---------------- 7) 家族平均轨迹与稳态时间 ----------------
-    rho_mean = zeros(4, params.Tn);
-    x_mean   = zeros(4, params.Tn);
-    rho_ss_mean = zeros(1,4);
-    x_ss_mean   = zeros(1,4);
-    tau_ss_mean = nan(1,4);
-    tau_A_mean  = nan(1,4);
-
-    rho_samples = cell(1,4);
-    x_samples   = cell(1,4);
-    tau_ss_samples = cell(1,4);
-    tau_A_samples  = cell(1,4);
-
-    for fam_idx = 1:4
-        mask = (task_family == fam_idx);
-
-        rho_samples{fam_idx}    = rho_task_ss(mask);
-        x_samples{fam_idx}      = x_task_ss(mask);
-        tau_ss_samples{fam_idx} = tau_task_ss(mask);
-        tau_A_samples{fam_idx}  = tau_task_A(mask);
-
-        rho_mean(fam_idx,:) = mean(rho_paths(mask,:), 1);
-        x_mean(fam_idx,:)   = mean(x_paths(mask,:), 1);
-
-        rho_ss_mean(fam_idx) = mean(rho_task_ss(mask));
-        x_ss_mean(fam_idx)   = mean(x_task_ss(mask));
-
-        tau_valid_ss = tau_task_ss(mask);
-        tau_valid_ss = tau_valid_ss(~isnan(tau_valid_ss));
-        if ~isempty(tau_valid_ss)
-            tau_ss_mean(fam_idx) = mean(tau_valid_ss);
-        else
-            tau_ss_mean(fam_idx) = estimate_tau_ss_joint( ...
-                params.t_series, rho_mean(fam_idx,:).', x_mean(fam_idx,:).', params);
-        end
-
-        tau_valid_A = tau_task_A(mask);
-        tau_valid_A = tau_valid_A(~isnan(tau_valid_A));
-        if ~isempty(tau_valid_A)
-            tau_A_mean(fam_idx) = mean(tau_valid_A);
-        else
-            tau_A_mean(fam_idx) = estimate_tauA_from_series( ...
-                params.t_series, x_mean(fam_idx,:).', x_ss_mean(fam_idx), params);
-        end
-
-        fprintf('  %-13s: rho* = %.6f | x* = %.6f | tau_ss = %.4f | tau_A = %.4f\n', ...
-            family_names{fam_idx}, rho_ss_mean(fam_idx), x_ss_mean(fam_idx), ...
-            tau_ss_mean(fam_idx), tau_A_mean(fam_idx));
-    end
-
-    %% ---------------- 8) 绘图 ----------------
-    t = params.t_series;
-
-    % Paper-style palette
-    cmap = [ 53 98 232; ...
-            118 199 107; ...
-            240 155  70; ...
-            227 113 195] / 255;
-    cmap_light = 0.55 + 0.45 * cmap;
-
-    f = figure('Color','w', 'Position',[70 90 1450 460]);
-    tl = tiledlayout(f, 1, 3, 'TileSpacing','compact', 'Padding','compact');
-
-    % ---- rho(t)
-    ax1 = nexttile(tl, 1); hold(ax1,'on');
-    hLeg = gobjects(1,4);
-    for fam_idx = 1:4
-        hLeg(fam_idx) = plot(ax1, t, rho_mean(fam_idx,:), '-', ...
-            'Color', cmap(fam_idx,:), 'LineWidth', 2.2, ...
-            'DisplayName', family_names{fam_idx});
-    end
-    xlabel(ax1, 't', 'FontSize', 12);
-    ylabel(ax1, '\rho(t)', 'Interpreter','tex', 'FontSize', 12);
-    title(ax1, '(a) Infection density', 'FontSize', 12);
-    box(ax1,'on'); grid(ax1,'on');
-    y1max = max(rho_mean(:));
-    ylim(ax1, [0, min(1, 1.08 * y1max + 1e-3)]);
-    legend(ax1, hLeg, 'Location','southeast', 'Box','off', 'FontSize', 10);
-
-    % ---- x(t)
-    ax2 = nexttile(tl, 2); hold(ax2,'on');
-    for fam_idx = 1:4
-        plot(ax2, t, x_mean(fam_idx,:), '-', ...
-            'Color', cmap(fam_idx,:), 'LineWidth', 2.2, ...
-            'DisplayName', family_names{fam_idx});
-    end
-    xlabel(ax2, 't', 'FontSize', 12);
-    ylabel(ax2, 'x(t)', 'Interpreter','tex', 'FontSize', 12);
-    title(ax2, '(b) Protection level', 'FontSize', 12);
-    box(ax2,'on'); grid(ax2,'on');
-    y2max = max(x_mean(:));
-    ylim(ax2, [0, min(1, 1.08 * y2max + 1e-3)]);
-
-    drawnow;
-    pos1 = get(ax1, 'Position');
-    pos2 = get(ax2, 'Position');
-
-    % ---- 最后 5 个时间单位的局部放大子图
-    t_zoom_start = max(t(1), t(end) - params.zoom_window_time);
-    idx_zoom = (t >= t_zoom_start);
-    t_zoom = t(idx_zoom);
-
-    % ================= rho(t) inset =================
-    rho_zoom_all = rho_mean(:, idx_zoom);
-    [rho_inset_y0, rho_inset_y1] = compute_inset_ylim( ...
-        rho_zoom_all, params.inset_pad_frac_rho, params.inset_min_span_rho);
-
-    inset1 = axes('Parent', f, 'Position', [pos1(1)+0.60*pos1(3), pos1(2)+0.42*pos1(4), 0.25*pos1(3), 0.22*pos1(4)]);
-    hold(inset1, 'on');
-    for fam_idx = 1:4
-        plot(inset1, t_zoom, rho_mean(fam_idx, idx_zoom), '-', ...
-            'Color', cmap(fam_idx,:), 'LineWidth', 1.7, 'HandleVisibility','off');
-    end
-    xlim(inset1, [t_zoom_start, t(end)]);
-    ylim(inset1, [rho_inset_y0, rho_inset_y1]);
-    grid(inset1, 'on'); box(inset1, 'on');
-    set(inset1, 'FontSize', 8.5, 'LineWidth', 0.9);
-
-    % ================= x(t) inset =================
-    x_zoom_all = x_mean(:, idx_zoom);
-    [x_inset_y0, x_inset_y1] = compute_inset_ylim( ...
-        x_zoom_all, params.inset_pad_frac_x, params.inset_min_span_x);
-
-    inset2 = axes('Parent', f, 'Position', [pos2(1)+0.60*pos2(3), pos2(2)+0.42*pos2(4), 0.25*pos2(3), 0.22*pos2(4)]);
-    hold(inset2, 'on');
-    for fam_idx = 1:4
-        plot(inset2, t_zoom, x_mean(fam_idx, idx_zoom), '-', ...
-            'Color', cmap(fam_idx,:), 'LineWidth', 1.7, 'HandleVisibility','off');
-    end
-    xlim(inset2, [t_zoom_start, t(end)]);
-    ylim(inset2, [x_inset_y0, x_inset_y1]);
-    grid(inset2, 'on'); box(inset2, 'on');
-    set(inset2, 'FontSize', 8.5, 'LineWidth', 0.9);
-
-    % ---- panel (c): vertically stacked tau_ss / tau_A with shared x-axis
-    ax3base = nexttile(tl, 3);
-    set(ax3base, 'Visible', 'off');
-    drawnow;
-    pos3 = get(ax3base, 'Position');
-    delete(ax3base);
-
-    xcat = 1:4;
-
-    top_h = 0.40 * pos3(4);
-    bot_h = 0.40 * pos3(4);
-    gap_h = 0.06 * pos3(4);
-
-    % ===== upper: tau_ss =====
-    ax3_top = axes('Parent', f, ...
-        'Position', [pos3(1), pos3(2) + bot_h + gap_h, pos3(3), top_h]);
-    hold(ax3_top, 'on');
-
-    b1 = bar(ax3_top, xcat, tau_ss_mean, 0.62, 'FaceColor', 'flat', 'LineWidth', 0.9);
-    b1.CData = cmap;
-    b1.EdgeColor = [0.25 0.25 0.25];
-
-    for i = 1:numel(xcat)
-        text(ax3_top, xcat(i), tau_ss_mean(i) + 0.02*max(tau_ss_mean), sprintf('%.2f', tau_ss_mean(i)), ...
-            'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', ...
-            'FontSize', 9, 'Color', [0.15 0.15 0.15]);
-    end
-
-    xlim(ax3_top, [0.4, 4.6]);
-    ylabel(ax3_top, '\tau_{ss}', 'Interpreter', 'tex', 'FontSize', 11);
-    title(ax3_top, '(c) Arrival times', 'FontSize', 12);
-    box(ax3_top, 'on'); grid(ax3_top, 'on');
-    set(ax3_top, 'XTick', xcat, 'XTickLabel', []);
-    ylim(ax3_top, [max(0, min(tau_ss_mean) - 0.12), max(tau_ss_mean) + 0.20 * max(1, max(tau_ss_mean))]);
-
-    % ===== lower: tau_A =====
-    ax3_bot = axes('Parent', f, ...
-        'Position', [pos3(1), pos3(2), pos3(3), bot_h]);
-    hold(ax3_bot, 'on');
-
-    b2 = bar(ax3_bot, xcat, tau_A_mean, 0.62, 'FaceColor', 'flat', 'LineWidth', 0.9);
-    b2.CData = cmap_light;
-    b2.EdgeColor = [0.25 0.25 0.25];
-
-    for i = 1:numel(xcat)
-        text(ax3_bot, xcat(i), tau_A_mean(i) + 0.02*max(tau_A_mean), sprintf('%.2f', tau_A_mean(i)), ...
-            'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', ...
-            'FontSize', 9, 'Color', [0.15 0.15 0.15]);
-    end
-
-    xlim(ax3_bot, [0.4, 4.6]);
-    xticks(ax3_bot, xcat);
-    xticklabels(ax3_bot, family_names);
-    xtickangle(ax3_bot, 18);
-    xlabel(ax3_bot, 'network family', 'FontSize', 11);
-    ylabel(ax3_bot, '\tau_A', 'Interpreter', 'tex', 'FontSize', 11);
-    box(ax3_bot, 'on'); grid(ax3_bot, 'on');
-    ylim(ax3_bot, [max(0, min(tau_A_mean) - 0.08), max(tau_A_mean) + 0.24 * max(1, max(tau_A_mean))]);
-
-    linkaxes([ax3_top, ax3_bot], 'x');
-
-    sgtitle(sprintf(['GSRT-nSIS on matched ER / BA / WS / SocioPatterns | PM1 + Weibull\n' ...
-                     'Theory-only dynamics, N_s = %d, E_s = %d, <k>_s = %.4f'], ...
-                     Ns, Es, k_avg_s), 'FontSize', 12);
-
-    %% ---------------- 9) 保存 ----------------
-    if ~exist(params.save_dir, 'dir')
-        mkdir(params.save_dir);
-    end
-
-    fig_path = fullfile(params.save_dir, [params.save_name, '.fig']);
-    jpg_path = fullfile(params.save_dir, [params.save_name, '.jpg']);
-    savefig(f, fig_path);
-    print(f, jpg_path, '-djpeg', '-r300');
-
-    fprintf('Saved figure to:\n  %s\n  %s\n', fig_path, jpg_path);
-
-    %% ---------------- 10) 输出 ----------------
-    out = struct();
-    out.params = params;
-    out.sociopatterns = socio;
-    out.As = As;
-    out.Ns = Ns;
-    out.Es = Es;
-    out.k_avg_s = k_avg_s;
-    out.synthetic_networks = syn_nets;
-    out.family_names = family_names;
-    out.task_family = task_family;
-    out.task_seed   = task_seed;
-    out.rho_paths   = rho_paths;
-    out.x_paths     = x_paths;
-    out.rho_mean    = rho_mean;
-    out.x_mean      = x_mean;
-    out.rho_ss_mean = rho_ss_mean;
-    out.x_ss_mean   = x_ss_mean;
-    out.tau_ss_mean = tau_ss_mean;
-    out.tau_A_mean  = tau_A_mean;
-    out.tau_ss_samples = tau_ss_samples;
-    out.tau_A_samples  = tau_A_samples;
-    out.fig = f;
-    out.fig_path = fig_path;
-    out.jpg_path = jpg_path;
-end
-
-%% ========================================================================
-function [y0, y1] = compute_inset_ylim(Y, pad_frac, min_span)
-    y_min = min(Y(:));
-    y_max = max(Y(:));
-    y_span = y_max - y_min;
-
-    if y_span < min_span
-        y_center = 0.5 * (y_min + y_max);
-        y0 = y_center - 0.5 * min_span;
-        y1 = y_center + 0.5 * min_span;
-    else
-        pad = pad_frac * y_span;
-        y0 = y_min - pad;
-        y1 = y_max + pad;
-    end
-end
-
-%% ========================================================================
-function socio = read_sociopatterns_static_binary(data_file)
-    if ~isfile(data_file)
-        error('Cannot find data file: %s', data_file);
-    end
-
-    fid = fopen(data_file, 'r');
-    if fid < 0
-        error('Cannot open file: %s', data_file);
-    end
-
-    C = textscan(fid, '%f%f%f%*[^\n]', ...
-        'Delimiter', {' ', '\t', ','}, ...
-        'MultipleDelimsAsOne', true, ...
-        'HeaderLines', 0, ...
-        'ReturnOnError', false);
-    fclose(fid);
-
-    if isempty(C) || numel(C) < 3
-        error('Failed to parse the first three columns from %s', data_file);
-    end
-
-    t   = C{1};
-    id1 = C{2};
-    id2 = C{3};
-
-    valid = ~isnan(id1) & ~isnan(id2) & (id1 ~= id2);
-    t   = t(valid);
-    id1 = id1(valid);
-    id2 = id2(valid);
-
-    if isempty(id1)
-        error('No valid contact pairs were read from %s', data_file);
-    end
-
-    pairs = sort([id1, id2], 2);
-    pairs = unique(pairs, 'rows');
-
-    ids = unique(pairs(:));
-    N = numel(ids);
-
-    [~, u] = ismember(pairs(:,1), ids);
-    [~, v] = ismember(pairs(:,2), ids);
-
-    A = sparse(u, v, 1, N, N);
-    A = A + A.';
-    A(A > 0) = 1;
-    A(1:N+1:end) = 0;
-
-    E = nnz(triu(A,1));
-    k = full(sum(A,2));
-    k_avg = mean(k);
-
-    socio = struct();
-    socio.A = A;
-    socio.N = N;
-    socio.E = E;
-    socio.k = k;
-    socio.k_avg = k_avg;
-    socio.unique_ids = ids;
-    socio.t_min = min(t);
-    socio.t_max = max(t);
-end
-
-%% ========================================================================
-function cache = prepare_theory_cache(params)
-    dt = params.dt;
-    Tmax = params.Tmax;
-    aR = params.aR;
-    bR = params.bR;
-    aI = params.aI;
-    betaA = params.betaA;
-    betaN = params.betaN;
-    gamma_mem = params.gamma_mem;
-    epsTail = params.epsTail;
-
-    tauI_max = bR * (log(1 / epsTail))^(1 / aR);
-    L_I = ceil(min(Tmax, tauI_max) / dt) + 1;
-
-    p_rec = weibull_condprob(L_I, dt, aR, bR);
-    s_rec = 1 - p_rec;
-
-    etaA = renewal_attempt_kernel(L_I, dt, aI, betaA);
-    etaN = renewal_attempt_kernel(L_I, dt, aI, betaN);
-
-    if gamma_mem > 0
-        decayH = exp(-gamma_mem * dt);
-        addH   = 1 - decayH;
-    else
-        decayH = 0;
-        addH   = 1;
-    end
-
-    cache = struct();
-    cache.L_I = L_I;
-    cache.sRec = s_rec(:)';
-    cache.etaA = etaA(:);
-    cache.etaN = etaN(:);
-    cache.decayH = decayH;
-    cache.addH = addH;
-end
-
-%% ========================================================================
-function pcond = weibull_condprob(L, dt, alpha, beta)
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
-    dH = (tau1./beta).^alpha - (tau0./beta).^alpha;
-    pcond = -expm1(-dH);
-    pcond = min(max(pcond, 0), 1);
-end
-
-%% ========================================================================
-function eta_rate = renewal_attempt_kernel(L, dt, alpha, beta)
-    tau0 = (0:L-1)' * dt;
-    tau1 = tau0 + dt;
-
-    surv0 = exp(-(tau0./beta).^alpha);
-    surv1 = exp(-(tau1./beta).^alpha);
-    q_mass = surv0 - surv1;
-    q_mass = max(q_mass, 0);
-
-    eta_mass = zeros(L,1);
-    eta_mass(1) = q_mass(1);
-    for n = 2:L
-        conv_sum = 0;
-        for m = 1:(n-1)
-            conv_sum = conv_sum + eta_mass(m) * q_mass(n-m);
-        end
-        eta_mass(n) = q_mass(n) + conv_sum;
-    end
-
-    eta_rate = eta_mass / dt;
-end
-
-%% ========================================================================
-function A = ER_exact_edges(N, Etarget, seed)
-    rng(seed);
-    if Etarget > N*(N-1)/2
-        error('Etarget exceeds the number of possible undirected edges.');
-    end
-
-    mask = triu(true(N), 1);
-    [ii_all, jj_all] = find(mask);
-    sel = randperm(numel(ii_all), Etarget);
-
-    ii = ii_all(sel);
-    jj = jj_all(sel);
-
-    A = sparse(ii, jj, 1, N, N);
-    A = A + A.';
-    A(A > 0) = 1;
-end
-
-%% ========================================================================
-function m_best = choose_m_BA(N, Etarget)
-    best_gap = inf;
-    m_best = 1;
-    for m = 1:max(1, floor((N-1)/2))
-        m0 = m + 1;
-        E = m0*(m0-1)/2 + m*(N - m0);
-        gap = abs(E - Etarget);
-        if gap < best_gap
-            best_gap = gap;
-            m_best = m;
-        end
-    end
-end
-
-%% ========================================================================
-function K_best = choose_K_WS(N, Etarget)
-    k_target = 2 * Etarget / N;
-    cand = 2:2:(N-1 - mod(N-1,2));
-    [~, idx] = min(abs(cand - k_target));
-    K_best = cand(idx);
-end
-
-%% ========================================================================
-function A = BA_network(N, m, seed)
-    rng(seed);
-
-    if m < 1
-        error('BA parameter m must be >= 1.');
-    end
-    if N <= m + 1
-        A = ones(N) - eye(N);
-        A = sparse(A);
-        return;
-    end
-
-    m0 = m + 1;
-    A = sparse(N, N);
-
-    for i = 1:m0
-        for j = (i+1):m0
-            A(i,j) = 1;
-            A(j,i) = 1;
-        end
-    end
-
-    deg = full(sum(A,2));
-
-    for newNode = (m0+1):N
-        targets = zeros(m,1);
-        chosen = false(newNode-1,1);
-
-        for kk = 1:m
-            prob = deg(1:newNode-1);
-            prob(chosen) = 0;
-            s = sum(prob);
-            if s <= 0
-                candidates = find(~chosen);
-                pick = candidates(randi(numel(candidates)));
-            else
-                prob = prob / s;
-                pick = weighted_pick(prob);
-                while chosen(pick)
-                    pick = weighted_pick(prob);
-                end
-            end
-            targets(kk) = pick;
-            chosen(pick) = true;
-        end
-
-        A(newNode, targets) = 1;
-        A(targets, newNode) = 1;
-
-        deg(newNode) = m;
-        deg(targets) = deg(targets) + 1;
-    end
-
-    A(A > 0) = 1;
-    A = sparse(A);
-end
-
-%% ========================================================================
-function A = WS_network(N, K, p_rewire, seed)
-    rng(seed);
-
-    if mod(K,2) ~= 0
-        error('WS parameter K must be even.');
-    end
-    if K >= N
-        error('WS parameter K must satisfy K < N.');
-    end
-
-    A = sparse(N,N);
-    halfK = K / 2;
-
-    for i = 1:N
-        for d = 1:halfK
-            j = i + d;
-            if j > N
-                j = j - N;
-            end
-            A(i,j) = 1;
-            A(j,i) = 1;
-        end
-    end
-
-    for i = 1:N
-        for d = 1:halfK
-            j = i + d;
-            if j > N
-                j = j - N;
-            end
-
-            if rand < p_rewire
-                A(i,j) = 0;
-                A(j,i) = 0;
-
-                forbidden = find(A(i,:) > 0);
-                forbidden = unique([forbidden, i]);
-
-                candidates = setdiff(1:N, forbidden);
-                if isempty(candidates)
-                    A(i,j) = 1;
-                    A(j,i) = 1;
-                else
-                    newj = candidates(randi(numel(candidates)));
-                    A(i,newj) = 1;
-                    A(newj,i) = 1;
-                end
-            end
-        end
-    end
-
-    A(A > 0) = 1;
-    A(1:N+1:end) = 0;
-    A = sparse(A);
-end
-
-%% ========================================================================
-function A = adjust_edge_count(A, Etarget, seed)
-    rng(seed);
-
-    N = size(A,1);
-    A = spones(A);
-    A = spones(triu(A,1));
-    A = A + A.';
-    A(A > 0) = 1;
-    A(1:N+1:end) = 0;
-
-    currE = nnz(triu(A,1));
-
-    while currE > Etarget
-        [u_all, v_all] = find(triu(A,1));
-        deg = full(sum(A,2));
-        removable = find(deg(u_all) > 1 & deg(v_all) > 1);
-        if isempty(removable)
-            removable = 1:numel(u_all);
-        end
-        pick = removable(randi(numel(removable)));
-        u = u_all(pick);
-        v = v_all(pick);
-        A(u,v) = 0;
-        A(v,u) = 0;
-        currE = currE - 1;
-    end
-
-    while currE < Etarget
-        u = randi(N);
-        v = randi(N);
-        if u ~= v && A(u,v) == 0
-            A(u,v) = 1;
-            A(v,u) = 1;
-            currE = currE + 1;
-        end
-    end
-
-    A(A > 0) = 1;
-    A(1:N+1:end) = 0;
-    A = sparse(A);
-end
-
-%% ========================================================================
-function idx = weighted_pick(prob)
-    c = cumsum(prob(:));
-    if c(end) <= 0
-        idx = randi(numel(prob));
-        return;
-    end
-    r = rand * c(end);
-    idx = find(c >= r, 1, 'first');
-    if isempty(idx)
-        idx = numel(prob);
-    end
-end
-
-%% ========================================================================
-function [rho_run, x_run, rho_ss, x_ss, tau_ss, tau_A] = ...
-    run_one_gsrt_nsis_theory_on_fixed_graph(Adj, params, cache, seed)
-
-    rng(seed);
-
-    N = size(Adj,1);
-    deg = full(sum(Adj,2));
-    deg = max(deg, 1e-20);
-
-    dt = params.dt;
-    nSteps = params.nSteps;
-    steady_frac = params.steady_frac;
-    behavior_dt = params.behavior_dt;
-    gamma_mem = params.gamma_mem;
-    init_rho = params.init_rho;
-    init_p = params.init_p;
-    payoff = params.payoff;
-
-    kappaA = params.kappaA;
-    kappaN = params.kappaN;
-    chiA   = params.chiA;
-    chiN   = params.chiN;
-
-    L_I  = cache.L_I;
-    sRec = cache.sRec;
-    etaA = cache.etaA;
-    etaN = cache.etaN;
-    decayH = cache.decayH;
-    addH   = cache.addH;
-
-    PA = zeros(N,1);
-    num_init_A = max(1, round(init_p * N));
-    idxA0 = randperm(N, num_init_A);
-    PA(idxA0) = 1.0;
-
-    IA_age = zeros(N, L_I);
-    IN_age = zeros(N, L_I);
-    num_init_I = max(1, round(init_rho * N));
-    idxI0 = randperm(N, num_init_I);
-    IA_age(idxI0,1) = PA(idxI0);
-    IN_age(idxI0,1) = 1 - PA(idxI0);
-
-    H = zeros(N,1);
-    next_update_time = behavior_dt * rand(N,1);
-
-    rho_run = zeros(nSteps+1, 1);
-    x_run   = zeros(nSteps+1, 1);
-
-    rho_run(1) = mean(sum(IA_age,2) + sum(IN_age,2));
-    x_run(1)   = mean(PA);
-
-    t_now = 0;
-
-    for step = 1:nSteps
-        t_end = t_now + dt;
-
-        IA_before = sum(IA_age, 2);
-        IN_before = sum(IN_age, 2);
-
-        phi_A = kappaA * (IA_age * etaA);
-        phi_N = kappaN * (IN_age * etaN);
-        Phi   = phi_A + phi_N;
-
-        Lambda = Adj * Phi;
-
-        if gamma_mem > 0
-            H = decayH * H + addH * Lambda;
-        else
-            H = Lambda;
-        end
-        H = max(H, 0);
-
-        SA = max(0, PA - IA_before);
-        SN = max(0, (1 - PA) - IN_before);
-
-        p_inf_A = 1 - exp(-chiA * H * dt);
-        p_inf_N = 1 - exp(-chiN * H * dt);
-        p_inf_A = min(max(p_inf_A, 0), 1);
-        p_inf_N = min(max(p_inf_N, 0), 1);
-
-        newA = SA .* p_inf_A;
-        newN = SN .* p_inf_N;
-
-        IA_surv = IA_age .* sRec;
-        IN_surv = IN_age .* sRec;
-
-        IA_next = zeros(N, L_I);
-        IN_next = zeros(N, L_I);
-        IA_next(:,1) = newA;
-        IN_next(:,1) = newN;
-        if L_I > 1
-            IA_next(:,2:end) = IA_surv(:,1:end-1);
-            IN_next(:,2:end) = IN_surv(:,1:end-1);
-        end
-        IA_age = IA_next;
-        IN_age = IN_next;
-
-        IA_after = sum(IA_age, 2);
-        IN_after = sum(IN_age, 2);
-        I_after  = IA_after + IN_after;
-
-        due = (next_update_time <= t_end + 1e-12);
-        if any(due)
-            neigh_A = Adj * PA;
-            neigh_N = deg - neigh_A;
-
-            rho_global = mean(I_after);
-            F_risk = 1 / max(1e-5, 1 - rho_global);
-
-            pi_N = payoff.uNN * neigh_N + payoff.uNA * neigh_A;
-            pi_A = (payoff.uNA - payoff.c) * neigh_N + payoff.uAA * neigh_A;
-            z_N = pi_N;
-            z_A = pi_A * F_risk;
-
-            max_z = max(z_N, z_A);
-            prob_A = exp(z_A - max_z) ./ (exp(z_N - max_z) + exp(z_A - max_z) + 1e-20);
-
-            idx_due = find(due);
-            prob_due = prob_A(idx_due);
-            PA(idx_due) = prob_due;
-
-            I_age_total = IA_age(idx_due,:) + IN_age(idx_due,:);
-            IA_age(idx_due,:) = I_age_total .* prob_due;
-            IN_age(idx_due,:) = I_age_total .* (1 - prob_due);
-
-            next_update_time(idx_due) = next_update_time(idx_due) + behavior_dt;
-        end
-
-        rho_run(step+1) = mean(sum(IA_age,2) + sum(IN_age,2));
-        x_run(step+1)   = mean(PA);
-        t_now = t_end;
-    end
-
-    ss_start_idx = max(1, floor((1 - steady_frac) * (nSteps+1)) + 1);
-    ss_idx = ss_start_idx:(nSteps+1);
-    rho_ss = mean(rho_run(ss_idx));
-    x_ss   = mean(x_run(ss_idx));
-
-    tau_ss = estimate_tau_ss_joint(params.t_series, rho_run, x_run, params);
-    tau_A  = estimate_tauA_from_series(params.t_series, x_run, x_ss, params);
-end
-
-%% ========================================================================
-function tau_ss = estimate_tau_ss_joint(t, rho, x, params)
-% 联合 rho(t), x(t) 判定 steady-state arrival time
-
-    N = numel(t);
-    ss_start_idx = max(1, floor((1 - params.steady_frac) * N) + 1);
-    ss_idx = ss_start_idx:N;
-
-    rho_ss = mean(rho(ss_idx));
-    x_ss   = mean(x(ss_idx));
-
-    rho_range = max(rho) - min(rho);
-    x_range   = max(x) - min(x);
-
-    tol_rho = max(params.ss_abs_tol_rho, params.ss_rel_tol * max(rho_range, 1e-8));
-    tol_x   = max(params.ss_abs_tol_x,   params.ss_rel_tol * max(x_range,   1e-8));
-
-    dt = max(t(2) - t(1), eps);
-    win = max(5, round(params.ss_window_time / dt));
-
-    tau_ss = NaN;
-    for k = 1:(N - win + 1)
-        idx_win = k:(k + win - 1);
-
-        cond_window = ...
-            all(abs(rho(idx_win) - rho_ss) <= tol_rho) && ...
-            all(abs(x(idx_win)   - x_ss)   <= tol_x);
-
-        cond_remain = ...
-            all(abs(rho(k:end) - rho_ss) <= 1.5 * tol_rho) && ...
-            all(abs(x(k:end)   - x_ss)   <= 1.5 * tol_x);
-
-        cond_flat = ...
-            (max(rho(idx_win)) - min(rho(idx_win)) <= tol_rho) && ...
-            (max(x(idx_win))   - min(x(idx_win))   <= tol_x);
-
-        if cond_window && cond_remain && cond_flat
-            tau_ss = t(k);
-            return;
-        end
-    end
-
-    if isnan(tau_ss)
-        tau_ss = t(end);
-    end
-end
-
-function tau_A = estimate_tauA_from_series(t, x, x_ss, params)
-% tau_A = inf { t : x(t) >= x(0) + frac * [x* - x(0)] }
-
-    x0 = x(1);
-    dx = x_ss - x0;
-
-    if dx <= params.tauA_tol
-        tau_A = NaN;
-        return;
-    end
-
-    target = x0 + params.tauA_frac * dx;
-    idx = find(x >= target, 1, 'first');
-
-    if isempty(idx)
-        tau_A = NaN;
-    else
-        tau_A = t(idx);
-    end
-end
+    params["dt"] = 0.01
+    params["Tmax"] = 20.0
+    params["nSteps"] = int(np.ceil(params["Tmax"] / params["dt"]))
+    params["t_series"] = np.arange(params["nSteps"] + 1, dtype=float) * params["dt"]
+    params["Tn"] = len(params["t_series"])
+    params["steady_frac"] = 0.20
+
+    
+    params["aR"] = 2.0
+    params["bR"] = 0.5
+
+    params["betaA"] = 1.2
+    params["betaN"] = 1.0
+
+  
+    params["kappaA"] = 0.5
+    params["kappaN"] = 1.0
+    params["chiA"] = 0.4
+    params["chiN"] = 1.0
+    params["gamma_mem"] = 1.0
+
+   
+    params["behavior_dt"] = 1.0
+
+  
+    params["init_rho"] = 0.05
+    params["init_p"] = 0.05
+
+    # PM1 payoff
+    params["payoff"] = {
+        "name": "PM1",
+        "uAA": 0.01,
+        "uNA": 0.05,
+        "uNN": 0.10,
+        "c": 0.02,
+    }
+
+   
+    params["epsTail"] = 1e-8
+
+    params["num_syn_networks"] = 10
+    params["num_theory_reps_syn"] = 10
+    params["num_theory_reps_real"] = 100
+    params["base_seed"] = 20260418
+
+  
+    params["p_rewire_WS"] = 0.10
+
+    params["ss_abs_tol_rho"] = 1e-3
+    params["ss_abs_tol_x"] = 1e-3
+    params["ss_rel_tol"] = 0.005
+    params["ss_window_time"] = 1.0
+
+   
+    params["tauA_frac"] = 0.50
+    params["tauA_tol"] = 1e-10
+
+
+    params["save_dir"] = "四月实验结果图"
+    params["save_name"] = "diff_network_sociopatterns_dynamics_time_tauA_panelCsplit"
+
+  
+    params["zoom_window_time"] = 5.0
+    params["inset_pad_frac_rho"] = 0.12
+    params["inset_pad_frac_x"] = 0.12
+    params["inset_min_span_rho"] = 0.012
+    params["inset_min_span_x"] = 0.010
+
+    print("=" * 60)
+    print("GSRT-nSIS on matched ER / BA / WS / SocioPatterns")
+    print("Theory-only dynamics | bottom solver aligned to theory代码.txt")
+    print(f"Data file: {data_file}")
+    print("=" * 60)
+
+   
+    socio = read_sociopatterns_static_binary(data_file)
+    As = socio["A"]
+    Ns = socio["N"]
+    Es = socio["E"]
+    k_avg_s = socio["k_avg"]
+
+    print("SocioPatterns static aggregation finished.")
+    print(f"  N_s    = {Ns}")
+    print(f"  E_s    = {Es}")
+    print(f"  <k>_s  = {k_avg_s:.6f}")
+    print(f"  raw IDs= {len(socio['unique_ids'])}")
+    print(f"  time   = [{socio['t_min']}, {socio['t_max']}]")
+
+    syn_nets = []
+    for net_type_idx in range(1, 4):
+        for r in range(1, params["num_syn_networks"] + 1):
+            seed_here = params["base_seed"] + 1000 * net_type_idx + r
+
+            if net_type_idx == 1:
+                A = ER_exact_edges(Ns, Es, seed_here)
+                net_name = "ER"
+            elif net_type_idx == 2:
+                m_BA = choose_m_BA(Ns, Es)
+                A = BA_network(Ns, m_BA, seed_here + 7)
+                A = adjust_edge_count(A, Es, seed_here + 11)
+                net_name = "BA"
+            else:
+                K_WS = choose_K_WS(Ns, Es)
+                A = WS_network(Ns, K_WS, params["p_rewire_WS"], seed_here + 19)
+                A = adjust_edge_count(A, Es, seed_here + 22)
+                net_name = "WS"
+
+            syn_nets.append({
+                "name": net_name,
+                "A": A,
+                "N": A.shape[0],
+                "E": int(sparse.triu(A, k=1).nnz),
+                "k_avg": float(np.asarray(A.sum(axis=1)).ravel().mean()),
+            })
+
+    print("Synthetic matched networks prepared.")
+    print(
+        f"  ER reps = {params['num_syn_networks']}, "
+        f"BA reps = {params['num_syn_networks']}, "
+        f"WS reps = {params['num_syn_networks']}"
+    )
+    print(f"  BA uses m = {choose_m_BA(Ns, Es)} (before edge-count adjustment)")
+    print(
+        f"  WS uses K = {choose_K_WS(Ns, Es)}, "
+        f"p_rewire = {params['p_rewire_WS']:.2f} (before edge-count adjustment)"
+    )
+
+  
+
+    family_names = ["ER", "BA", "WS", "SocioPatterns"]
+    family_code = {name: i + 1 for i, name in enumerate(family_names)}
+
+    task_family = []
+    task_seed = []
+    task_A = []
+
+    # synthetic families
+    for fam_idx in range(3):
+        fam_name = family_names[fam_idx]
+        net_idx = [i for i, d in enumerate(syn_nets) if d["name"] == fam_name]
+        for ii_pos, idx in enumerate(net_idx, start=1):
+            A = syn_nets[idx]["A"]
+            for rep in range(1, params["num_theory_reps_syn"] + 1):
+                seed_run = params["base_seed"] + (fam_idx + 1) * 100000 + ii_pos * 1000 + rep
+                task_family.append(family_code[fam_name])
+                task_seed.append(seed_run)
+                task_A.append(A)
+
+    # SocioPatterns family
+    for rep in range(1, params["num_theory_reps_real"] + 1):
+        seed_run = params["base_seed"] + 999000 + rep
+        task_family.append(family_code["SocioPatterns"])
+        task_seed.append(seed_run)
+        task_A.append(As)
+
+    nTasks = len(task_seed)
+    rho_paths = np.zeros((nTasks, params["Tn"]), dtype=float)
+    x_paths = np.zeros((nTasks, params["Tn"]), dtype=float)
+    rho_task_ss = np.zeros(nTasks, dtype=float)
+    x_task_ss = np.zeros(nTasks, dtype=float)
+    tau_task_ss = np.full(nTasks, np.nan, dtype=float)
+    tau_task_A = np.full(nTasks, np.nan, dtype=float)
+
+
+    # MATLAB 用 parfor；这里先给出串行版。若需要可再改成 joblib / multiprocessing 并行版。
+    print(f"Running {nTasks} theory tasks ...")
+    for tt in range(nTasks):
+        A = task_A[tt]
+        seed_run = task_seed[tt]
+        rho_run, x_run, rho_ss, x_ss, tau_ss, tau_A = run_one_gsrt_nsis_theory_on_fixed_graph(
+            A, params, theory_cache, seed_run
+        )
+
+        rho_paths[tt, :] = rho_run.reshape(-1)
+        x_paths[tt, :] = x_run.reshape(-1)
+        rho_task_ss[tt] = rho_ss
+        x_task_ss[tt] = x_ss
+        tau_task_ss[tt] = tau_ss
+        tau_task_A[tt] = tau_A
+
+
+    rho_mean = np.zeros((4, params["Tn"]), dtype=float)
+    x_mean = np.zeros((4, params["Tn"]), dtype=float)
+    rho_ss_mean = np.zeros(4, dtype=float)
+    x_ss_mean = np.zeros(4, dtype=float)
+    tau_ss_mean = np.full(4, np.nan, dtype=float)
+    tau_A_mean = np.full(4, np.nan, dtype=float)
+
+    rho_samples = [None] * 4
+    x_samples = [None] * 4
+    tau_ss_samples = [None] * 4
+    tau_A_samples = [None] * 4
+
+    task_family_arr = np.asarray(task_family, dtype=int)
+
+    for fam_idx in range(4):
+        mask = task_family_arr == (fam_idx + 1)
+
+        rho_samples[fam_idx] = rho_task_ss[mask]
+        x_samples[fam_idx] = x_task_ss[mask]
+        tau_ss_samples[fam_idx] = tau_task_ss[mask]
+        tau_A_samples[fam_idx] = tau_task_A[mask]
+
+        rho_mean[fam_idx, :] = rho_paths[mask, :].mean(axis=0)
+        x_mean[fam_idx, :] = x_paths[mask, :].mean(axis=0)
+
+        rho_ss_mean[fam_idx] = rho_task_ss[mask].mean()
+        x_ss_mean[fam_idx] = x_task_ss[mask].mean()
+
+        tau_valid_ss = tau_task_ss[mask]
+        tau_valid_ss = tau_valid_ss[~np.isnan(tau_valid_ss)]
+        if tau_valid_ss.size > 0:
+            tau_ss_mean[fam_idx] = tau_valid_ss.mean()
+        else:
+            tau_ss_mean[fam_idx] = estimate_tau_ss_joint(
+                params["t_series"], rho_mean[fam_idx, :], x_mean[fam_idx, :], params
+            )
+
+        tau_valid_A = tau_task_A[mask]
+        tau_valid_A = tau_valid_A[~np.isnan(tau_valid_A)]
+        if tau_valid_A.size > 0:
+            tau_A_mean[fam_idx] = tau_valid_A.mean()
+        else:
+            tau_A_mean[fam_idx] = estimate_tauA_from_series(
+                params["t_series"], x_mean[fam_idx, :], x_ss_mean[fam_idx], params
+            )
+
+        print(
+            f"  {family_names[fam_idx]:<13s}: rho* = {rho_ss_mean[fam_idx]:.6f} | "
+            f"x* = {x_ss_mean[fam_idx]:.6f} | "
+            f"tau_ss = {tau_ss_mean[fam_idx]:.4f} | tau_A = {tau_A_mean[fam_idx]:.4f}"
+        )
+
+
+    t = params["t_series"]
+
+    cmap = np.array([
+        [53, 98, 232],
+        [118, 199, 107],
+        [240, 155, 70],
+        [227, 113, 195],
+    ], dtype=float) / 255.0
+    cmap_light = 0.55 + 0.45 * cmap
+
+    fig = plt.figure(figsize=(14.5, 4.6), facecolor="white")
+    gs = fig.add_gridspec(1, 3, wspace=0.28)
+
+    # ---- rho(t)
+    ax1 = fig.add_subplot(gs[0, 0])
+    handles = []
+    for fam_idx in range(4):
+        line, = ax1.plot(
+            t, rho_mean[fam_idx, :],
+            "-",
+            color=cmap[fam_idx, :],
+            linewidth=2.2,
+            label=family_names[fam_idx],
+        )
+        handles.append(line)
+    ax1.set_xlabel("t", fontsize=12)
+    ax1.set_ylabel(r"$\rho(t)$", fontsize=12)
+    ax1.set_title("(a) Infection density", fontsize=12)
+    ax1.grid(True)
+    ax1.set_ylim(0, min(1.0, 1.08 * np.max(rho_mean) + 1e-3))
+    ax1.legend(handles=handles, loc="lower right", frameon=False, fontsize=10)
+
+    # ---- x(t)
+    ax2 = fig.add_subplot(gs[0, 1])
+    for fam_idx in range(4):
+        ax2.plot(
+            t, x_mean[fam_idx, :],
+            "-",
+            color=cmap[fam_idx, :],
+            linewidth=2.2,
+            label=family_names[fam_idx],
+        )
+    ax2.set_xlabel("t", fontsize=12)
+    ax2.set_ylabel("x(t)", fontsize=12)
+    ax2.set_title("(b) Protection level", fontsize=12)
+    ax2.grid(True)
+    ax2.set_ylim(0, min(1.0, 1.08 * np.max(x_mean) + 1e-3))
+
+    fig.canvas.draw()
+    pos1 = ax1.get_position()
+    pos2 = ax2.get_position()
+
+
+    t_zoom_start = max(t[0], t[-1] - params["zoom_window_time"])
+    idx_zoom = t >= t_zoom_start
+    t_zoom = t[idx_zoom]
+
+    # rho inset
+    rho_zoom_all = rho_mean[:, idx_zoom]
+    rho_inset_y0, rho_inset_y1 = compute_inset_ylim(
+        rho_zoom_all, params["inset_pad_frac_rho"], params["inset_min_span_rho"]
+    )
+    inset1 = fig.add_axes([
+        pos1.x0 + 0.60 * pos1.width,
+        pos1.y0 + 0.42 * pos1.height,
+        0.25 * pos1.width,
+        0.22 * pos1.height,
+    ])
+    for fam_idx in range(4):
+        inset1.plot(
+            t_zoom, rho_mean[fam_idx, idx_zoom],
+            "-",
+            color=cmap[fam_idx, :],
+            linewidth=1.7,
+        )
+    inset1.set_xlim(t_zoom_start, t[-1])
+    inset1.set_ylim(rho_inset_y0, rho_inset_y1)
+    inset1.grid(True)
+    inset1.tick_params(labelsize=8.5, width=0.9)
+
+    # x inset
+    x_zoom_all = x_mean[:, idx_zoom]
+    x_inset_y0, x_inset_y1 = compute_inset_ylim(
+        x_zoom_all, params["inset_pad_frac_x"], params["inset_min_span_x"]
+    )
+    inset2 = fig.add_axes([
+        pos2.x0 + 0.60 * pos2.width,
+        pos2.y0 + 0.42 * pos2.height,
+        0.25 * pos2.width,
+        0.22 * pos2.height,
+    ])
+    for fam_idx in range(4):
+        inset2.plot(
+            t_zoom, x_mean[fam_idx, idx_zoom],
+            "-",
+            color=cmap[fam_idx, :],
+            linewidth=1.7,
+        )
+    inset2.set_xlim(t_zoom_start, t[-1])
+    inset2.set_ylim(x_inset_y0, x_inset_y1)
+    inset2.grid(True)
+    inset2.tick_params(labelsize=8.5, width=0.9)
+
+    # ---- panel (c): vertically stacked tau_ss / tau_A with shared x-axis
+    pos3_spec = gs[0, 2].get_position(fig)
+    xcat = np.arange(1, 5)
+
+    top_h = 0.40 * pos3_spec.height
+    bot_h = 0.40 * pos3_spec.height
+    gap_h = 0.06 * pos3_spec.height
+
+    ax3_top = fig.add_axes([
+        pos3_spec.x0,
+        pos3_spec.y0 + bot_h + gap_h,
+        pos3_spec.width,
+        top_h,
+    ])
+    bars1 = ax3_top.bar(xcat, tau_ss_mean, width=0.62, linewidth=0.9, edgecolor=(0.25, 0.25, 0.25))
+    for i, b in enumerate(bars1):
+        b.set_facecolor(cmap[i, :])
+    yshift1 = 0.02 * max(np.max(tau_ss_mean), 1e-12)
+    for i in range(len(xcat)):
+        ax3_top.text(
+            xcat[i], tau_ss_mean[i] + yshift1, f"{tau_ss_mean[i]:.2f}",
+            ha="center", va="bottom", fontsize=9, color=(0.15, 0.15, 0.15)
+        )
+    ax3_top.set_xlim(0.4, 4.6)
+    ax3_top.set_ylabel(r"$\tau_{ss}$", fontsize=11)
+    ax3_top.set_title("(c) Arrival times", fontsize=12)
+    ax3_top.grid(True)
+    ax3_top.set_xticks(xcat)
+    ax3_top.set_xticklabels([])
+    ax3_top.set_ylim(
+        max(0.0, np.min(tau_ss_mean) - 0.12),
+        np.max(tau_ss_mean) + 0.20 * max(1.0, np.max(tau_ss_mean))
+    )
+
+    ax3_bot = fig.add_axes([
+        pos3_spec.x0,
+        pos3_spec.y0,
+        pos3_spec.width,
+        bot_h,
+    ], sharex=ax3_top)
+    bars2 = ax3_bot.bar(xcat, tau_A_mean, width=0.62, linewidth=0.9, edgecolor=(0.25, 0.25, 0.25))
+    for i, b in enumerate(bars2):
+        b.set_facecolor(cmap_light[i, :])
+    yshift2 = 0.02 * max(np.max(tau_A_mean), 1e-12)
+    for i in range(len(xcat)):
+        ax3_bot.text(
+            xcat[i], tau_A_mean[i] + yshift2, f"{tau_A_mean[i]:.2f}",
+            ha="center", va="bottom", fontsize=9, color=(0.15, 0.15, 0.15)
+        )
+    ax3_bot.set_xlim(0.4, 4.6)
+    ax3_bot.set_xticks(xcat)
+    ax3_bot.set_xticklabels(family_names, rotation=18)
+    ax3_bot.set_xlabel("network family", fontsize=11)
+    ax3_bot.set_ylabel(r"$\tau_A$", fontsize=11)
+    ax3_bot.grid(True)
+    ax3_bot.set_ylim(
+        max(0.0, np.min(tau_A_mean) - 0.08),
+        np.max(tau_A_mean) + 0.24 * max(1.0, np.max(tau_A_mean))
+    )
+
+    fig.suptitle(
+        "GSRT-nSIS on matched ER / BA / WS / SocioPatterns | PM1 + Weibull\n"
+        f"Theory-only dynamics, N_s = {Ns}, E_s = {Es}, <k>_s = {k_avg_s:.4f}",
+        fontsize=12,
+    )
+
+
+    save_dir = Path(params["save_dir"])
+    save_dir.mkdir(parents=True, exist_ok=True)
+
+    png_path = save_dir / f"{params['save_name']}.png"
+    jpg_path = save_dir / f"{params['save_name']}.jpg"
+    fig.savefig(png_path, dpi=300, bbox_inches="tight")
+    fig.savefig(jpg_path, dpi=300, bbox_inches="tight")
+    print("Saved figure to:")
+    print(f"  {png_path}")
+    print(f"  {jpg_path}")
+
+
+    out = {
+        "params": params,
+        "sociopatterns": socio,
+        "As": As,
+        "Ns": Ns,
+        "Es": Es,
+        "k_avg_s": k_avg_s,
+        "synthetic_networks": syn_nets,
+        "family_names": family_names,
+        "task_family": np.asarray(task_family, dtype=int),
+        "task_seed": np.asarray(task_seed, dtype=int),
+        "rho_paths": rho_paths,
+        "x_paths": x_paths,
+        "rho_mean": rho_mean,
+        "x_mean": x_mean,
+        "rho_ss_mean": rho_ss_mean,
+        "x_ss_mean": x_ss_mean,
+        "tau_ss_mean": tau_ss_mean,
+        "tau_A_mean": tau_A_mean,
+        "tau_ss_samples": tau_ss_samples,
+        "tau_A_samples": tau_A_samples,
+        "fig": fig,
+        "fig_path": png_path,
+        "jpg_path": jpg_path,
+    }
+    return out
+
+
+def compute_inset_ylim(Y, pad_frac, min_span):
+    y_min = float(np.min(Y))
+    y_max = float(np.max(Y))
+    y_span = y_max - y_min
+
+    if y_span < min_span:
+        y_center = 0.5 * (y_min + y_max)
+        y0 = y_center - 0.5 * min_span
+        y1 = y_center + 0.5 * min_span
+    else:
+        pad = pad_frac * y_span
+        y0 = y_min - pad
+        y1 = y_max + pad
+    return y0, y1
+
+
+def read_sociopatterns_static_binary(data_file):
+    path = Path(data_file)
+    if not path.is_file():
+        raise FileNotFoundError(f"Cannot find data file: {data_file}")
+
+    data = np.genfromtxt(
+        str(path),
+        delimiter=None,
+        usecols=(0, 1, 2),
+        dtype=float,
+        invalid_raise=False,
+        autostrip=True,
+    )
+    if data.ndim == 1:
+        data = data.reshape(1, -1)
+    if data.shape[1] < 3:
+        raise ValueError(f"Failed to parse the first three columns from {data_file}")
+
+    t = data[:, 0]
+    id1 = data[:, 1]
+    id2 = data[:, 2]
+
+    valid = (~np.isnan(id1)) & (~np.isnan(id2)) & (id1 != id2)
+    t = t[valid]
+    id1 = id1[valid]
+    id2 = id2[valid]
+
+    if id1.size == 0:
+        raise ValueError(f"No valid contact pairs were read from {data_file}")
+
+    pairs = np.sort(np.column_stack([id1, id2]), axis=1)
+    pairs = np.unique(pairs, axis=0)
+
+    ids = np.unique(pairs.ravel())
+    N = len(ids)
+
+    id_to_idx = {v: i for i, v in enumerate(ids)}
+    u = np.array([id_to_idx[v] for v in pairs[:, 0]], dtype=int)
+    v = np.array([id_to_idx[vv] for vv in pairs[:, 1]], dtype=int)
+
+    data_ones = np.ones(len(u), dtype=float)
+    A = sparse.csr_matrix((data_ones, (u, v)), shape=(N, N))
+    A = A + A.T
+    A.data[:] = 1.0
+    A.setdiag(0)
+    A.eliminate_zeros()
+
+    E = int(sparse.triu(A, k=1).nnz)
+    k = np.asarray(A.sum(axis=1)).ravel()
+    k_avg = float(k.mean())
+
+    return {
+        "A": A,
+        "N": N,
+        "E": E,
+        "k": k,
+        "k_avg": k_avg,
+        "unique_ids": ids,
+        "t_min": float(np.min(t)),
+        "t_max": float(np.max(t)),
+    }
+
+
+def prepare_theory_cache(params):
+    dt = params["dt"]
+    Tmax = params["Tmax"]
+    aR = params["aR"]
+    bR = params["bR"]
+    aI = params["aI"]
+    betaA = params["betaA"]
+    betaN = params["betaN"]
+    gamma_mem = params["gamma_mem"]
+    epsTail = params["epsTail"]
+
+    tauI_max = bR * (math.log(1.0 / epsTail)) ** (1.0 / aR)
+    L_I = int(math.ceil(min(Tmax, tauI_max) / dt)) + 1
+
+    p_rec = weibull_condprob(L_I, dt, aR, bR)
+    s_rec = 1.0 - p_rec
+
+    etaA = renewal_attempt_kernel(L_I, dt, aI, betaA)
+    etaN = renewal_attempt_kernel(L_I, dt, aI, betaN)
+
+    if gamma_mem > 0:
+        decayH = math.exp(-gamma_mem * dt)
+        addH = 1.0 - decayH
+    else:
+        decayH = 0.0
+        addH = 1.0
+
+    return {
+        "L_I": L_I,
+        "sRec": s_rec.reshape(1, -1),
+        "etaA": etaA.reshape(-1),
+        "etaN": etaN.reshape(-1),
+        "decayH": decayH,
+        "addH": addH,
+    }
+
+
+def weibull_condprob(L, dt, alpha, beta):
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+    dH = (tau1 / beta) ** alpha - (tau0 / beta) ** alpha
+    pcond = -np.expm1(-dH)
+    pcond = np.clip(pcond, 0.0, 1.0)
+    return pcond
+
+
+def renewal_attempt_kernel(L, dt, alpha, beta):
+    tau0 = np.arange(L, dtype=float) * dt
+    tau1 = tau0 + dt
+
+    surv0 = np.exp(-((tau0 / beta) ** alpha))
+    surv1 = np.exp(-((tau1 / beta) ** alpha))
+    q_mass = surv0 - surv1
+    q_mass = np.maximum(q_mass, 0.0)
+
+    eta_mass = np.zeros(L, dtype=float)
+    eta_mass[0] = q_mass[0]
+    for n in range(1, L):
+        conv_sum = 0.0
+        for m in range(n):
+            conv_sum += eta_mass[m] * q_mass[n - 1 - m]
+        eta_mass[n] = q_mass[n] + conv_sum
+
+    eta_rate = eta_mass / dt
+    return eta_rate
+
+
+def ER_exact_edges(N, Etarget, seed):
+    rng = np.random.default_rng(seed)
+    max_edges = N * (N - 1) // 2
+    if Etarget > max_edges:
+        raise ValueError("Etarget exceeds the number of possible undirected edges.")
+
+    iu, ju = np.triu_indices(N, k=1)
+    sel = rng.choice(len(iu), size=Etarget, replace=False)
+    ii = iu[sel]
+    jj = ju[sel]
+
+    data = np.ones(Etarget, dtype=float)
+    A = sparse.csr_matrix((data, (ii, jj)), shape=(N, N))
+    A = A + A.T
+    A.data[:] = 1.0
+    return A
+
+
+def choose_m_BA(N, Etarget):
+    best_gap = float("inf")
+    m_best = 1
+    for m in range(1, max(1, (N - 1) // 2) + 1):
+        m0 = m + 1
+        E = m0 * (m0 - 1) / 2 + m * (N - m0)
+        gap = abs(E - Etarget)
+        if gap < best_gap:
+            best_gap = gap
+            m_best = m
+    return m_best
+
+
+def choose_K_WS(N, Etarget):
+    k_target = 2.0 * Etarget / N
+    max_even = N - 1 - ((N - 1) % 2)
+    cand = np.arange(2, max_even + 1, 2, dtype=int)
+    idx = int(np.argmin(np.abs(cand - k_target)))
+    return int(cand[idx])
+
+
+def BA_network(N, m, seed):
+    rng = np.random.default_rng(seed)
+
+    if m < 1:
+        raise ValueError("BA parameter m must be >= 1.")
+    if N <= m + 1:
+        A = np.ones((N, N), dtype=float) - np.eye(N, dtype=float)
+        return sparse.csr_matrix(A)
+
+    m0 = m + 1
+    A = sparse.lil_matrix((N, N), dtype=float)
+
+
+    for i in range(m0):
+        for j in range(i + 1, m0):
+            A[i, j] = 1.0
+            A[j, i] = 1.0
+
+    deg = np.asarray(A.sum(axis=1)).ravel()
+
+    for new_node in range(m0, N):
+        targets = np.zeros(m, dtype=int)
+        chosen = np.zeros(new_node, dtype=bool)
+
+        for kk in range(m):
+            prob = deg[:new_node].copy()
+            prob[chosen] = 0.0
+            s = prob.sum()
+            if s <= 0:
+                candidates = np.where(~chosen)[0]
+                pick = rng.choice(candidates)
+            else:
+                prob = prob / s
+                pick = weighted_pick(prob, rng)
+                while chosen[pick]:
+                    pick = weighted_pick(prob, rng)
+            targets[kk] = pick
+            chosen[pick] = True
+
+        for tar in targets:
+            A[new_node, tar] = 1.0
+            A[tar, new_node] = 1.0
+
+        deg[new_node] = m
+        deg[targets] += 1.0
+
+    A = A.tocsr()
+    A.data[:] = 1.0
+    return A
+
+
+def WS_network(N, K, p_rewire, seed):
+    rng = np.random.default_rng(seed)
+
+    if K % 2 != 0:
+        raise ValueError("WS parameter K must be even.")
+    if K >= N:
+        raise ValueError("WS parameter K must satisfy K < N.")
+
+    A = sparse.lil_matrix((N, N), dtype=float)
+    halfK = K // 2
+
+    for i in range(N):
+        for d in range(1, halfK + 1):
+            j = i + d
+            if j >= N:
+                j -= N
+            A[i, j] = 1.0
+            A[j, i] = 1.0
+
+    for i in range(N):
+        for d in range(1, halfK + 1):
+            j = i + d
+            if j >= N:
+                j -= N
+
+            if rng.random() < p_rewire:
+                A[i, j] = 0.0
+                A[j, i] = 0.0
+
+                forbidden = A.rows[i].copy() if hasattr(A, "rows") else list(A.getrow(i).indices)
+                forbidden = np.unique(np.array(forbidden + [i], dtype=int))
+                candidates = np.setdiff1d(np.arange(N), forbidden, assume_unique=False)
+
+                if candidates.size == 0:
+                    A[i, j] = 1.0
+                    A[j, i] = 1.0
+                else:
+                    newj = int(rng.choice(candidates))
+                    A[i, newj] = 1.0
+                    A[newj, i] = 1.0
+
+    A = A.tocsr()
+    A.data[:] = 1.0
+    A.setdiag(0)
+    A.eliminate_zeros()
+    return A
+
+
+def adjust_edge_count(A, Etarget, seed):
+    rng = np.random.default_rng(seed)
+
+    N = A.shape[0]
+    A = sparse.triu(A, k=1).tocsr()
+    A.data[:] = 1.0
+    A = A + A.T
+    A.data[:] = 1.0
+    A.setdiag(0)
+    A.eliminate_zeros()
+
+    currE = int(sparse.triu(A, k=1).nnz)
+
+    A = A.tolil()
+    while currE > Etarget:
+        U = sparse.triu(A.tocsr(), k=1).tocoo()
+        u_all = U.row
+        v_all = U.col
+        deg = np.asarray(A.sum(axis=1)).ravel()
+        removable = np.where((deg[u_all] > 1) & (deg[v_all] > 1))[0]
+        if removable.size == 0:
+            removable = np.arange(len(u_all))
+        pick = int(rng.choice(removable))
+        u = int(u_all[pick])
+        v = int(v_all[pick])
+        A[u, v] = 0.0
+        A[v, u] = 0.0
+        currE -= 1
+
+    while currE < Etarget:
+        u = int(rng.integers(N))
+        v = int(rng.integers(N))
+        if u != v and A[u, v] == 0:
+            A[u, v] = 1.0
+            A[v, u] = 1.0
+            currE += 1
+
+    A = A.tocsr()
+    A.data[:] = 1.0
+    A.setdiag(0)
+    A.eliminate_zeros()
+    return A
+
+
+def weighted_pick(prob, rng):
+    c = np.cumsum(np.asarray(prob, dtype=float).ravel())
+    if c[-1] <= 0:
+        return int(rng.integers(len(prob)))
+    r = rng.random() * c[-1]
+    idx = int(np.searchsorted(c, r, side="left"))
+    if idx >= len(prob):
+        idx = len(prob) - 1
+    return idx
+
+
+def run_one_gsrt_nsis_theory_on_fixed_graph(Adj, params, cache, seed):
+    rng = np.random.default_rng(seed)
+
+    N = Adj.shape[0]
+    deg = np.asarray(Adj.sum(axis=1)).ravel()
+    deg = np.maximum(deg, 1e-20)
+
+    dt = params["dt"]
+    nSteps = params["nSteps"]
+    steady_frac = params["steady_frac"]
+    behavior_dt = params["behavior_dt"]
+    gamma_mem = params["gamma_mem"]
+    init_rho = params["init_rho"]
+    init_p = params["init_p"]
+    payoff = params["payoff"]
+
+    kappaA = params["kappaA"]
+    kappaN = params["kappaN"]
+    chiA = params["chiA"]
+    chiN = params["chiN"]
+
+    L_I = cache["L_I"]
+    sRec = cache["sRec"]
+    etaA = cache["etaA"]
+    etaN = cache["etaN"]
+    decayH = cache["decayH"]
+    addH = cache["addH"]
+
+    PA = np.zeros(N, dtype=float)
+    num_init_A = max(1, int(round(init_p * N)))
+    idxA0 = rng.choice(N, size=num_init_A, replace=False)
+    PA[idxA0] = 1.0
+
+    IA_age = np.zeros((N, L_I), dtype=float)
+    IN_age = np.zeros((N, L_I), dtype=float)
+    num_init_I = max(1, int(round(init_rho * N)))
+    idxI0 = rng.choice(N, size=num_init_I, replace=False)
+    IA_age[idxI0, 0] = PA[idxI0]
+    IN_age[idxI0, 0] = 1.0 - PA[idxI0]
+
+    H = np.zeros(N, dtype=float)
+    next_update_time = behavior_dt * rng.random(N)
+
+    rho_run = np.zeros(nSteps + 1, dtype=float)
+    x_run = np.zeros(nSteps + 1, dtype=float)
+
+    rho_run[0] = np.mean(IA_age.sum(axis=1) + IN_age.sum(axis=1))
+    x_run[0] = np.mean(PA)
+
+    t_now = 0.0
+
+    for step in range(nSteps):
+        t_end = t_now + dt
+
+        IA_before = IA_age.sum(axis=1)
+        IN_before = IN_age.sum(axis=1)
+
+        phi_A = kappaA * (IA_age @ etaA)
+        phi_N = kappaN * (IN_age @ etaN)
+        Phi = phi_A + phi_N
+
+        Lambda = np.asarray(Adj @ Phi).ravel()
+
+        if gamma_mem > 0:
+            H = decayH * H + addH * Lambda
+        else:
+            H = Lambda
+        H = np.maximum(H, 0.0)
+
+        SA = np.maximum(0.0, PA - IA_before)
+        SN = np.maximum(0.0, (1.0 - PA) - IN_before)
+
+        p_inf_A = 1.0 - np.exp(-chiA * H * dt)
+        p_inf_N = 1.0 - np.exp(-chiN * H * dt)
+        p_inf_A = np.clip(p_inf_A, 0.0, 1.0)
+        p_inf_N = np.clip(p_inf_N, 0.0, 1.0)
+
+        newA = SA * p_inf_A
+        newN = SN * p_inf_N
+
+        IA_surv = IA_age * sRec
+        IN_surv = IN_age * sRec
+
+        IA_next = np.zeros((N, L_I), dtype=float)
+        IN_next = np.zeros((N, L_I), dtype=float)
+        IA_next[:, 0] = newA
+        IN_next[:, 0] = newN
+        if L_I > 1:
+            IA_next[:, 1:] = IA_surv[:, :-1]
+            IN_next[:, 1:] = IN_surv[:, :-1]
+
+        IA_age = IA_next
+        IN_age = IN_next
+
+        IA_after = IA_age.sum(axis=1)
+        IN_after = IN_age.sum(axis=1)
+        I_after = IA_after + IN_after
+
+        due = next_update_time <= (t_end + 1e-12)
+        if np.any(due):
+            neigh_A = np.asarray(Adj @ PA).ravel()
+            neigh_N = deg - neigh_A
+
+            rho_global = np.mean(I_after)
+            F_risk = 1.0 / max(1e-5, 1.0 - rho_global)
+
+            pi_N = payoff["uNN"] * neigh_N + payoff["uNA"] * neigh_A
+            pi_A = (payoff["uNA"] - payoff["c"]) * neigh_N + payoff["uAA"] * neigh_A
+            z_N = pi_N
+            z_A = pi_A * F_risk
+
+            max_z = np.maximum(z_N, z_A)
+            prob_A = np.exp(z_A - max_z) / (
+                np.exp(z_N - max_z) + np.exp(z_A - max_z) + 1e-20
+            )
+
+            idx_due = np.where(due)[0]
+            prob_due = prob_A[idx_due]
+            PA[idx_due] = prob_due
+
+            I_age_total = IA_age[idx_due, :] + IN_age[idx_due, :]
+            IA_age[idx_due, :] = I_age_total * prob_due[:, None]
+            IN_age[idx_due, :] = I_age_total * (1.0 - prob_due)[:, None]
+
+            next_update_time[idx_due] = next_update_time[idx_due] + behavior_dt
+
+        rho_run[step + 1] = np.mean(IA_age.sum(axis=1) + IN_age.sum(axis=1))
+        x_run[step + 1] = np.mean(PA)
+        t_now = t_end
+
+    ss_start_idx = max(0, int(math.floor((1.0 - steady_frac) * (nSteps + 1))))
+    ss_idx = np.arange(ss_start_idx, nSteps + 1)
+    rho_ss = float(np.mean(rho_run[ss_idx]))
+    x_ss = float(np.mean(x_run[ss_idx]))
+
+    tau_ss = estimate_tau_ss_joint(params["t_series"], rho_run, x_run, params)
+    tau_A = estimate_tauA_from_series(params["t_series"], x_run, x_ss, params)
+
+    return rho_run, x_run, rho_ss, x_ss, tau_ss, tau_A
+
+
+def estimate_tau_ss_joint(t, rho, x, params):
+   
+    N = len(t)
+    ss_start_idx = max(0, int(math.floor((1.0 - params["steady_frac"]) * N)))
+    ss_idx = np.arange(ss_start_idx, N)
+
+    rho_ss = float(np.mean(rho[ss_idx]))
+    x_ss = float(np.mean(x[ss_idx]))
+
+    rho_range = float(np.max(rho) - np.min(rho))
+    x_range = float(np.max(x) - np.min(x))
+
+    tol_rho = max(params["ss_abs_tol_rho"], params["ss_rel_tol"] * max(rho_range, 1e-8))
+    tol_x = max(params["ss_abs_tol_x"], params["ss_rel_tol"] * max(x_range, 1e-8))
+
+    dt = max(float(t[1] - t[0]), np.finfo(float).eps)
+    win = max(5, int(round(params["ss_window_time"] / dt)))
+
+    tau_ss = np.nan
+    for k in range(0, N - win + 1):
+        idx_win = np.arange(k, k + win)
+
+        cond_window = (
+            np.all(np.abs(rho[idx_win] - rho_ss) <= tol_rho)
+            and np.all(np.abs(x[idx_win] - x_ss) <= tol_x)
+        )
+
+        cond_remain = (
+            np.all(np.abs(rho[k:] - rho_ss) <= 1.5 * tol_rho)
+            and np.all(np.abs(x[k:] - x_ss) <= 1.5 * tol_x)
+        )
+
+        cond_flat = (
+            (np.max(rho[idx_win]) - np.min(rho[idx_win]) <= tol_rho)
+            and (np.max(x[idx_win]) - np.min(x[idx_win]) <= tol_x)
+        )
+
+        if cond_window and cond_remain and cond_flat:
+            tau_ss = t[k]
+            return float(tau_ss)
+
+    if np.isnan(tau_ss):
+        tau_ss = t[-1]
+    return float(tau_ss)
+
+
+def estimate_tauA_from_series(t, x, x_ss, params):
+    """
+    tau_A = inf { t : x(t) >= x(0) + frac * [x* - x(0)] }
+    """
+    x0 = float(x[0])
+    dx = float(x_ss - x0)
+
+    if dx <= params["tauA_tol"]:
+        return np.nan
+
+    target = x0 + params["tauA_frac"] * dx
+    idx = np.where(x >= target)[0]
+    if idx.size == 0:
+        return np.nan
+    return float(t[idx[0]])
+
+
+if __name__ == "__main__":
+    # out = diff_network_sociopatterns_dynamics_time_with_tauA_panelCsplit()
+    pass
